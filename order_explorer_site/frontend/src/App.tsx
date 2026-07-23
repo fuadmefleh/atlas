@@ -49,6 +49,7 @@ import TokenUsage from './pages/TokenUsage';
 import TasteAudit from './pages/TasteAudit';
 import PngStamp from './pages/PngStamp';
 import ChattyBlog from './pages/ChattyBlog';
+import GlobalWatch from './pages/GlobalWatch';
 
 function RoutedApp() {
   const { pathname } = useLocation();
@@ -109,6 +110,7 @@ function RoutedApp() {
           <Route path="/taste-audit" element={<TasteAudit />} />
           <Route path="/png-stamp" element={<PngStamp />} />
           <Route path="/chatty-blog" element={<ChattyBlog />} />
+          <Route path="/global-watch" element={<GlobalWatch />} />
         </Routes>
       </ErrorBoundary>
     </AppShell>

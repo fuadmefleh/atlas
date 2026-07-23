@@ -92,6 +92,7 @@ export const NAV_GROUPS: NavGroup[] = [
           { to: '/transcriptions', label: 'Transcriptions' },
           { to: '/speakers', label: 'Speakers' },
           { to: '/insights', label: 'Insights' },
+          { to: '/global-watch', label: 'Global Watch' },
           { to: '/reminders', label: 'Reminders' },
         ],
       },

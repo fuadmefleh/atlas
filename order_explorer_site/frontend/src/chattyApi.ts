@@ -243,6 +243,38 @@ export const deleteInsight = async (id: string): Promise<void> => {
   await chattyApi.delete(`/api/chatty/insights/${id}`);
 };
 
+// ── Global Watch ─────────────────────────────────────────────────────────────
+// Aggregated situational-awareness feed. Groups the watchlist's latest
+// insights into geopolitical, infrastructure, and general buckets.
+
+export type GlobalWatchCategory = 'geopolitical' | 'infrastructure' | 'general';
+
+export interface GlobalWatchTile {
+  id: string;
+  topic: string;
+  summary: string;
+  headline?: string;
+  what_happened?: string;
+  why_it_matters?: string;
+  significance?: number;
+  created_at: string;
+  category: GlobalWatchCategory;
+  sources: Array<{ title: string; url: string }>;
+}
+
+export interface GlobalWatchResponse {
+  categories: Record<GlobalWatchCategory, GlobalWatchTile[]>;
+  total_topics: number;
+  topics: ChattyWatchTopic[];
+}
+
+export const fetchGlobalWatch = async (limit?: number): Promise<GlobalWatchResponse> => {
+  const params: Record<string, number> = {};
+  if (limit != null) params.limit = limit;
+  const res = await chattyApi.get<GlobalWatchResponse>('/api/chatty/global-watch', { params });
+  return res.data;
+};
+
 // ── On-demand scans ──────────────────────────────────────────────────────────
 // Insights otherwise only appear on the heartbeat's schedule. These kick off a
 // background job; poll fetchScanJob until its status is terminal.

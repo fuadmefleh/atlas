@@ -15,6 +15,7 @@ from src.web.routers import (
     chat_ws,
     code_browser,
     gmail,
+    global_watch,
     health,
     insights,
     linkedin,
@@ -64,7 +65,7 @@ def create_app() -> FastAPI:
         health, notes, transcriptions, audio, media, chat_media, watchlist, insights,
         reminders, requests_router, video_production, trending, webcam, memory_wiki,
         code_browser, system, gmail, whatsapp, linkedin, sessions, chat_ws, taste_audit,
-        png_stamp, blog,
+        png_stamp, blog, global_watch,
     ):
         app.include_router(router_module.router)
 

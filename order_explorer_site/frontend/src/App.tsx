@@ -49,6 +49,7 @@ import TokenUsage from './pages/TokenUsage';
 import TasteAudit from './pages/TasteAudit';
 import PngStamp from './pages/PngStamp';
 import ChattyBlog from './pages/ChattyBlog';
+import LinkedInPosts from './pages/LinkedInPosts';
 import GlobalWatch from './pages/GlobalWatch';
 
 function RoutedApp() {
@@ -110,6 +111,7 @@ function RoutedApp() {
           <Route path="/taste-audit" element={<TasteAudit />} />
           <Route path="/png-stamp" element={<PngStamp />} />
           <Route path="/chatty-blog" element={<ChattyBlog />} />
+          <Route path="/linkedin-posts" element={<LinkedInPosts />} />
           <Route path="/global-watch" element={<GlobalWatch />} />
         </Routes>
       </ErrorBoundary>

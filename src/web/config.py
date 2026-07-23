@@ -28,6 +28,22 @@ BLOG_API_TOKEN = os.getenv("AGENT_API_TOKEN", "")
 BLOG_WRITE_INTERVAL_HOURS = int(os.getenv("BLOG_WRITE_INTERVAL_HOURS", "72"))  # ~every 3 days
 BLOG_STATE_FILE = PROJECT_ROOT / "data" / "blog_state.json"
 
+# ── LinkedIn post writer ("Posts by Atlas") ─────────────────────────────────
+# A copy-paste-only assistant: Atlas learns the user's voice from pasted example
+# posts, keeps a queue of suggested ideas (drawn from the insights engine, a
+# topics list, and free ideation), and drafts full posts in that voice. Nothing
+# here ever touches LinkedIn's API - drafts are copied out by hand, so this is
+# independent of the read-only cookie integration and its session expiry.
+LINKEDIN_STYLE_FILE = PROJECT_ROOT / "data" / "linkedin_style.json"
+LINKEDIN_TOPICS_FILE = PROJECT_ROOT / "data" / "linkedin_topics.json"
+LINKEDIN_IDEAS_FILE = PROJECT_ROOT / "data" / "linkedin_ideas.json"
+LINKEDIN_DRAFTS_FILE = PROJECT_ROOT / "data" / "linkedin_drafts.json"
+LINKEDIN_POSTS_STATE_FILE = PROJECT_ROOT / "data" / "linkedin_posts_state.json"
+# How often the background scheduler tops the idea queue up, and the size it
+# tries to keep the queue at before it bothers generating more.
+LINKEDIN_IDEA_INTERVAL_HOURS = int(os.getenv("LINKEDIN_IDEA_INTERVAL_HOURS", "24"))
+LINKEDIN_IDEA_QUEUE_TARGET = int(os.getenv("LINKEDIN_IDEA_QUEUE_TARGET", "8"))
+
 # ── Code browser ──────────────────────────────────────────────────────────────
 CODE_EXCLUDE_DIRS = {
     ".git", "venv", "env", "ENV", "node_modules", "__pycache__",

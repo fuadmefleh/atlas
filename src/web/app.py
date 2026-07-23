@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.core.skills_manager import SkillsManager
-from src.managers import blog_writer
+from src.managers import blog_writer, linkedin_writer
 from src.web import config, state
 from src.web.routers import (
     audio,
@@ -19,6 +19,7 @@ from src.web.routers import (
     health,
     insights,
     linkedin,
+    linkedin_posts,
     media,
     memory_wiki,
     notes,
@@ -46,8 +47,12 @@ async def lifespan(app: FastAPI):
     # Autonomous blog writer. Generates review drafts on an interval; no-ops if
     # the blog API token is not configured.
     blog_task = asyncio.create_task(blog_writer.scheduler_loop())
+    # LinkedIn idea queue top-up. Only generates *ideas* on an interval; drafting
+    # a post is always a deliberate user action. Copy-paste only, no LinkedIn API.
+    linkedin_ideas_task = asyncio.create_task(linkedin_writer.scheduler_loop())
     yield
     blog_task.cancel()
+    linkedin_ideas_task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -65,7 +70,7 @@ def create_app() -> FastAPI:
         health, notes, transcriptions, audio, media, chat_media, watchlist, insights,
         reminders, requests_router, video_production, trending, webcam, memory_wiki,
         code_browser, system, gmail, whatsapp, linkedin, sessions, chat_ws, taste_audit,
-        png_stamp, blog, global_watch,
+        png_stamp, blog, global_watch, linkedin_posts,
     ):
         app.include_router(router_module.router)
 

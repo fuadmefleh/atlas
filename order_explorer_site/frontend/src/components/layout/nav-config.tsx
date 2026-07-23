@@ -99,7 +99,10 @@ export const NAV_GROUPS: NavGroup[] = [
       {
         id: 'writing',
         caption: 'Writing',
-        entries: [{ to: '/chatty-blog', label: 'Notes by Atlas' }],
+        entries: [
+          { to: '/chatty-blog', label: 'Notes by Atlas' },
+          { to: '/linkedin-posts', label: 'Posts by Atlas' },
+        ],
       },
       {
         id: 'channels',

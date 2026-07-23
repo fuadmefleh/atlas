@@ -1399,4 +1399,105 @@ export const deleteBlogPost = async (id: string): Promise<void> => {
   await chattyApi.delete(`/api/chatty/blog/posts/${id}`);
 };
 
+// ── LinkedIn post writer ("Posts by Atlas") ─────────────────────────────────
+// Copy-paste only: Atlas learns the user's voice, suggests ideas, and drafts
+// posts. Nothing here touches LinkedIn's API.
+const LP = '/api/chatty/linkedin-posts';
+
+export interface LinkedInStyle {
+  examples: string;
+  profile: string;
+  updated_at: string | null;
+}
+
+export interface LinkedInIdea {
+  id: string;
+  angle: string;
+  rationale: string;
+  source: 'topic' | 'signal' | 'original';
+  status: string;
+  created_at: string;
+}
+
+export interface LinkedInDraft {
+  id: string;
+  body: string;
+  angle: string;
+  idea_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LinkedInPostsStatus {
+  generating: { ideas: boolean; draft: boolean; style: boolean; error: string | null };
+  has_style: boolean;
+  topics_count: number;
+  open_ideas: number;
+  drafts_count: number;
+  last_idea_run_at: string | null;
+  next_idea_due_at: string | null;
+}
+
+export const fetchLinkedInPostsStatus = async (): Promise<LinkedInPostsStatus> => {
+  const res = await chattyApi.get<LinkedInPostsStatus>(`${LP}/status`);
+  return res.data;
+};
+
+export const fetchLinkedInStyle = async (): Promise<LinkedInStyle> => {
+  const res = await chattyApi.get<LinkedInStyle>(`${LP}/style`);
+  return res.data;
+};
+
+export const learnLinkedInStyle = async (examples: string): Promise<void> => {
+  await chattyApi.post(`${LP}/style/learn`, { examples });
+};
+
+export const saveLinkedInProfile = async (profile: string): Promise<LinkedInStyle> => {
+  const res = await chattyApi.put<LinkedInStyle>(`${LP}/style`, { profile });
+  return res.data;
+};
+
+export const fetchLinkedInTopics = async (): Promise<string[]> => {
+  const res = await chattyApi.get<{ topics: string[] }>(`${LP}/topics`);
+  return res.data.topics;
+};
+
+export const saveLinkedInTopics = async (topics: string[]): Promise<string[]> => {
+  const res = await chattyApi.put<{ topics: string[] }>(`${LP}/topics`, { topics });
+  return res.data.topics;
+};
+
+export const fetchLinkedInIdeas = async (): Promise<LinkedInIdea[]> => {
+  const res = await chattyApi.get<LinkedInIdea[]>(`${LP}/ideas`);
+  return res.data;
+};
+
+export const suggestLinkedInIdeas = async (count = 6): Promise<void> => {
+  await chattyApi.post(`${LP}/ideas/suggest`, { count });
+};
+
+export const dismissLinkedInIdea = async (id: string): Promise<void> => {
+  await chattyApi.post(`${LP}/ideas/${id}/dismiss`);
+};
+
+export const fetchLinkedInDrafts = async (): Promise<LinkedInDraft[]> => {
+  const res = await chattyApi.get<LinkedInDraft[]>(`${LP}/drafts`);
+  return res.data;
+};
+
+export const draftLinkedInPost = async (
+  args: { idea_id?: string; seed?: string },
+): Promise<void> => {
+  await chattyApi.post(`${LP}/drafts`, args);
+};
+
+export const updateLinkedInDraft = async (id: string, body: string): Promise<LinkedInDraft> => {
+  const res = await chattyApi.put<LinkedInDraft>(`${LP}/drafts/${id}`, { body });
+  return res.data;
+};
+
+export const deleteLinkedInDraft = async (id: string): Promise<void> => {
+  await chattyApi.delete(`${LP}/drafts/${id}`);
+};
+
 export default chattyApi;

@@ -14,8 +14,10 @@ Distinct from `video_production` (text-to-video via OpenMontage).
 - Dashboard page: `/s2v` ("Talking Video" under Media). Upload a reference image
   (or reuse a saved subject) + an audio clip, optionally a motion/scene prompt,
   pick a resolution, and submit. Jobs poll to completion and play inline.
-- Output length is derived from the audio (77 frames ≈ 4.8 s per extension at
-  16 fps), capped at `S2V_MAX_AUDIO_SECONDS`.
+- Output length scales with the audio: `s2v_api.set_chunk_count` adds one
+  77-frame WanSoundImageToVideo(Extend) stage (~4.8 s at 16 fps) per chunk, so
+  the video covers the whole clip, capped at `S2V_MAX_AUDIO_SECONDS` (default
+  60). The result is trimmed to the exact audio duration.
 
 ## Code
 - `skills/s2v/s2v_manager.py` — job store (`data/s2v_jobs/`) + subject store

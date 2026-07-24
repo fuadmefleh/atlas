@@ -59,10 +59,11 @@ LINKEDIN_IDEA_QUEUE_TARGET = int(os.getenv("LINKEDIN_IDEA_QUEUE_TARGET", "8"))
 # launcher's /ensure-up, then talks to ComfyUI directly. See deploy/manchubox/.
 COMFY_LAUNCHER_URL = os.getenv("COMFY_LAUNCHER_URL", "http://192.168.18.150:8189")
 COMFY_URL = os.getenv("COMFY_URL", "http://192.168.18.150:8188")
-# The shipped WAN 2.2 S2V template renders a fixed ~14 s (231 frames / 16 fps);
-# the finished video is trimmed to the audio length, so audio beyond this can't
-# be animated. Cap accordingly. (Dynamic length is a future enhancement.)
-S2V_MAX_AUDIO_SECONDS = int(os.getenv("S2V_MAX_AUDIO_SECONDS", "14"))
+# Video length now scales with the audio: s2v_api adds one 77-frame
+# WanSoundImageToVideoExtend stage (~4.8 s) per chunk. The cap bounds generation
+# time (each chunk is a full diffusion pass) and VAE-decode memory, not the
+# graph. ~60 s ~= 13 chunks.
+S2V_MAX_AUDIO_SECONDS = int(os.getenv("S2V_MAX_AUDIO_SECONDS", "60"))
 S2V_DEFAULT_RESOLUTION = os.getenv("S2V_DEFAULT_RESOLUTION", "384")
 # Label -> (width, height) for the WanSoundImageToVideo node. WAN 2.2 S2V's
 # full 3D video attention over a 77-frame chunk is very VRAM-hungry: 512x512

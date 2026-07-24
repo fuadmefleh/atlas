@@ -33,6 +33,48 @@ def test_patch_workflow_sets_inputs_and_preserves_length_link():
     assert wf["93"]["inputs"]["length"] == ["104", 0]
 
 
+def _chained_workflow():
+    # Minimal stand-in for the real graph's chunk chain + final assembly.
+    return {
+        "3": {"class_type": "KSampler", "inputs": {"seed": 20}},
+        "94": {"class_type": "LatentCut", "inputs": {"samples": ["85:182", 0]}},
+        "95": {"class_type": "LatentConcat",
+               "inputs": {"samples1": ["94", 0], "samples2": ["85:182", 0]}},
+        "79:76": {"class_type": "WanSoundImageToVideoExtend", "inputs": {}},
+        "79:77": {"class_type": "KSampler", "inputs": {}},
+        "85:184": {"class_type": "WanSoundImageToVideoExtend", "inputs": {}},
+    }
+
+
+def test_chunk_count():
+    assert api.chunk_count(1) == 1        # ceil(16/77)
+    assert api.chunk_count(5) == 2        # ceil(80/77)
+    assert api.chunk_count(42) == 9       # ceil(672/77)
+
+
+def test_set_chunk_count_single_chunk_drops_extends():
+    wf = api.set_chunk_count(_chained_workflow(), 1)
+    # All subgraph extend nodes removed; only chunk-0 KSampler remains for latents.
+    assert not any(":" in k for k in wf)
+    # Final assembly points back at the chunk-0 sampled latent.
+    assert wf["94"]["inputs"]["samples"] == ["3", 0]
+    assert wf["95"]["inputs"]["samples2"] == ["3", 0]
+
+
+def test_set_chunk_count_builds_extra_chunks():
+    wf = api.set_chunk_count(_chained_workflow(), 4)
+    extends = [n for n in wf.values() if n["class_type"] == "WanSoundImageToVideoExtend"]
+    concats = [n for n in wf.values() if n["class_type"] == "LatentConcat"]
+    assert len(extends) == 3          # 4 chunks => 3 extend stages
+    # 3 running-concats from the chain + the final assembly concat (95).
+    assert len(concats) == 3 + 1
+    # First extend consumes the chunk-0 latent; the final assembly consumes the
+    # last running concat (not the removed template node).
+    assert wf["1000"]["inputs"]["video_latent"] == ["3", 0]
+    last = wf["94"]["inputs"]["samples"]
+    assert last != ["85:182", 0] and wf[last[0]]["class_type"] == "LatentConcat"
+
+
 def test_patch_workflow_blank_prompt_keeps_template_default():
     wf = _fake_workflow()
     wf["6"]["inputs"]["text"] = "template default motion prompt"
@@ -51,6 +93,9 @@ async def test_generate_happy_path(monkeypatch, tmp_path):
 
     monkeypatch.setattr(api, "audio_seconds", lambda p: 5.0)
     monkeypatch.setattr(api, "_load_workflow", _fake_workflow)
+    # Chunk-chain rebuild is covered by its own tests; keep this flow-level test
+    # on the minimal fake graph.
+    monkeypatch.setattr(api, "set_chunk_count", lambda wf, n: wf)
 
     calls = {}
 

@@ -5,6 +5,7 @@ Runs on manchubox on :8189. Atlas calls POST /ensure-up before submitting a
 WAN 2.2 S2V job to ComfyUI on :8188.
 """
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -73,6 +74,22 @@ def _comfy_responds() -> bool:
         return False
 
 
+def _comfy_busy() -> bool:
+    """True if ComfyUI has a running or pending prompt (a job in flight).
+
+    Guards the idle reaper: a long S2V job (many chunks) can run for minutes
+    without a fresh /ensure-up, and must not be killed mid-generation.
+    """
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{COMFY_PORT}/queue", timeout=2
+        ) as resp:
+            data = json.loads(resp.read())
+        return bool(data.get("queue_running") or data.get("queue_pending"))
+    except Exception:
+        return False
+
+
 def _start_comfy_process() -> int:
     proc = subprocess.Popen(
         [COMFY_PY, os.path.join(COMFY_DIR, "main.py"),
@@ -134,11 +151,14 @@ def status() -> dict:
 
 def _reap_if_idle(now: float | None = None) -> None:
     now = time.time() if now is None else now
-    if (
-        STATE.running
-        and STATE.last_used is not None
-        and (now - STATE.last_used) > IDLE_TIMEOUT
-    ):
+    if not STATE.running:
+        return
+    # A job in flight keeps ComfyUI alive; the idle countdown restarts from the
+    # moment the job finishes, not from when it was submitted.
+    if _comfy_busy():
+        STATE.last_used = now
+        return
+    if STATE.last_used is not None and (now - STATE.last_used) > IDLE_TIMEOUT:
         _stop_comfy_process()
         STATE.running = False
         STATE.pid = None

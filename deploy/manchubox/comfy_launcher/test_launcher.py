@@ -29,6 +29,7 @@ def client(monkeypatch):
     monkeypatch.setattr(launcher, "_start_comfy_process", fake_start)
     monkeypatch.setattr(launcher, "_stop_comfy_process", fake_stop)
     monkeypatch.setattr(launcher, "_comfy_responds", lambda: state["up"])
+    monkeypatch.setattr(launcher, "_comfy_busy", lambda: state.get("busy", False))
     launcher.STATE.reset()
     return TestClient(launcher.app), state
 
@@ -73,3 +74,13 @@ def test_idle_reaper_stops_after_timeout(client, monkeypatch):
     launcher._reap_if_idle(now=launcher.IDLE_TIMEOUT + 100)
     assert state["stopped"] == 1
     assert launcher.STATE.running is False
+
+
+def test_idle_reaper_skips_while_busy(client):
+    c, state = client
+    c.post("/ensure-up")
+    state["busy"] = True           # a long job is mid-flight
+    launcher.STATE.last_used = 0.0  # would otherwise be well past the timeout
+    launcher._reap_if_idle(now=launcher.IDLE_TIMEOUT + 100)
+    assert state["stopped"] == 0    # not killed mid-generation
+    assert launcher.STATE.running is True

@@ -160,7 +160,8 @@ const S2V: React.FC = () => {
                      onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
                      className="block w-full text-sm text-ink" />
               <p className="mt-1 text-[11px] text-muted">
-                The video length matches your audio, up to ~14&nbsp;s.
+                The video length matches your audio (up to 60&nbsp;s). Longer
+                clips take proportionally longer to render.
               </p>
             </div>
 

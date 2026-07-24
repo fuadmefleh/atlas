@@ -78,11 +78,14 @@ locates nodes by class_type (+ title), so ids are informational._
 | Extend stages       | WanSoundImageToVideoExtend | 79:76, 85:184 | —                |
 | Mux audio + frames  | CreateVideo             | 82              | audio (from 58)  |
 
-**Length is fixed by structure, not patched.** `length` on every S2V stage is a
-LINK to a shared "Chunk Length" primitive (77 frames). 1 main + 2 Extend stages
-= 231 frames ≈ 14 s at 16 fps. Atlas trims the finished video to the audio's
-duration. Overwriting a linked `length` with an int breaks the graph, so
-`patch_workflow` deliberately leaves length wiring alone.
+**Length scales with the audio.** Each chunk is 77 frames (~4.8 s at 16 fps);
+`s2v_api.set_chunk_count` rebuilds the chain with `ceil(audio_frames / 77)`
+WanSoundImageToVideo(Extend) stages so the video covers the whole clip
+(capped by `S2V_MAX_AUDIO_SECONDS`, default 60 → ~13 chunks). The per-stage
+`length` inputs stay LINKS to the shared "Chunk Length" primitive (77) — never
+patched to an int, which would break the graph. The finished video is trimmed
+to the exact audio duration. The launcher's idle reaper skips while ComfyUI is
+busy (`/queue`) so a long multi-chunk render isn't killed mid-flight.
 
 **VRAM.** WAN 2.2 S2V's 3D attention over a 77-frame chunk is heavy — the
 activation spike at the KSampler OOMs the A6000's 48 GB unless headroom is

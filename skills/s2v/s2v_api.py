@@ -20,7 +20,18 @@ from src.web import config
 
 _WORKFLOW_PATH = Path(__file__).parent / "workflow_s2v.json"
 _POLL_INTERVAL = 3
-_POLL_MAX_ATTEMPTS = 200  # up to 10 minutes
+_POLL_MAX_ATTEMPTS = 800  # up to 40 minutes (long audio => many chunks)
+
+# WAN 2.2 S2V generates video in fixed 77-frame chunks at 16 fps (~4.8 s each);
+# longer audio needs proportionally more WanSoundImageToVideoExtend stages.
+_FRAMES_PER_CHUNK = 77
+_FPS = 16
+
+
+def chunk_count(seconds: float) -> int:
+    """Number of 77-frame chunks needed to cover *seconds* of audio."""
+    import math
+    return max(1, math.ceil(seconds * _FPS / _FRAMES_PER_CHUNK))
 
 
 def _load_workflow() -> dict:
@@ -89,6 +100,56 @@ def patch_workflow(workflow: dict, *, image_name: str, audio_name: str,
         # Only resize literal width/height (skip any that are graph links).
         if isinstance(inp.get("width"), int) and isinstance(inp.get("height"), int):
             inp["width"], inp["height"] = width, height
+    return workflow
+
+
+def set_chunk_count(workflow: dict, n_chunks: int) -> dict:
+    """Rebuild the chunk chain so the video spans *n_chunks* 77-frame chunks.
+
+    The shipped template hardcodes 3 chunks (1 WanSoundImageToVideo + 2
+    WanSoundImageToVideoExtend stages), capping length at ~14 s. Each chunk is
+    one linear unit: an Extend node consumes the running concatenated latent, a
+    KSampler denoises it, and a LatentConcat appends it. This drops the
+    template's extend units and regenerates ``n_chunks - 1`` of them so the
+    audio-driven video can be arbitrarily long. The final assembly (LatentCut
+    94 / LatentConcat 95 -> VAEDecode) is repointed at the last running concat.
+    """
+    # Drop the template's two extend units (subgraph-expanded ids like "79:76").
+    for nid in [k for k in workflow if ":" in k]:
+        del workflow[nid]
+
+    # Shared inputs every Extend/KSampler reuses (links into the base graph).
+    ext_shared = {
+        "length": ["104", 0], "positive": ["6", 0], "negative": ["7", 0],
+        "vae": ["39", 0], "audio_encoder_output": ["56", 0], "ref_image": ["52", 0],
+    }
+    running = ["3", 0]  # chunk-0 sampled latent (node 3 = the main KSampler)
+    nid = 1000
+    for i in range(1, n_chunks):
+        ext_id, ks_id, cat_id = str(nid), str(nid + 1), str(nid + 2)
+        nid += 3
+        workflow[ext_id] = {
+            "class_type": "WanSoundImageToVideoExtend",
+            "inputs": {**ext_shared, "video_latent": list(running)},
+        }
+        workflow[ks_id] = {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": 20 + i * 111, "steps": ["103", 0], "cfg": ["105", 0],
+                "sampler_name": "uni_pc", "scheduler": "simple", "denoise": 1,
+                "model": ["54", 0], "positive": [ext_id, 0],
+                "negative": [ext_id, 1], "latent_image": [ext_id, 2],
+            },
+        }
+        workflow[cat_id] = {
+            "class_type": "LatentConcat",
+            "inputs": {"dim": "t", "samples1": list(running), "samples2": [ks_id, 0]},
+        }
+        running = [cat_id, 0]
+
+    # Repoint the final assembly (was <85:182:0>) at the last running concat.
+    workflow["94"]["inputs"]["samples"] = list(running)
+    workflow["95"]["inputs"]["samples2"] = list(running)
     return workflow
 
 
@@ -221,12 +282,14 @@ async def generate_s2v(image_path: Path, audio_path: Path, *,
         width, height = config.S2V_RESOLUTIONS.get(
             resolution, config.S2V_RESOLUTIONS[config.S2V_DEFAULT_RESOLUTION])
 
+        n_chunks = chunk_count(seconds)
         async with aiohttp.ClientSession() as session:
             await _free_comfy(session)  # defragment VRAM before a tight-fit job
             image_name = await _upload_asset(session, image_path)
             audio_name = await _upload_asset(session, audio_path)
+            workflow = set_chunk_count(_load_workflow(), n_chunks)
             workflow = patch_workflow(
-                _load_workflow(), image_name=image_name, audio_name=audio_name,
+                workflow, image_name=image_name, audio_name=audio_name,
                 prompt=prompt, width=width, height=height)
             prompt_id = await _submit(session, workflow)
             fileinfo = await _poll(session, prompt_id)

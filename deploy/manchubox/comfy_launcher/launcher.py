@@ -8,6 +8,7 @@ import asyncio
 import os
 import signal
 import subprocess
+import threading
 import time
 import urllib.request
 from contextlib import asynccontextmanager
@@ -36,6 +37,9 @@ class _State:
 
 
 STATE = _State()
+# Serializes start attempts so two overlapping /ensure-up calls can't each
+# spawn a ComfyUI process (the second pid would orphan the first, wasting VRAM).
+_START_LOCK = threading.Lock()
 
 
 @asynccontextmanager
@@ -96,15 +100,20 @@ def ensure_up() -> dict:
     # Not responding — (re)start it, even if STATE still thinks it's running.
     # ComfyUI may have crashed or been killed outside the launcher's control;
     # keying only off STATE.running would wedge us polling a dead server.
-    STATE.pid = _start_comfy_process()
-    STATE.running = True
-    deadline = time.time() + READY_TIMEOUT
-    while time.time() < deadline:
+    with _START_LOCK:
+        # Another request may have started it while we waited for the lock.
         if _comfy_responds():
+            STATE.running = True
             return {"ready": True}
-        time.sleep(2)
-    STATE.running = False
-    return {"ready": False, "error": "ComfyUI did not become ready in time"}
+        STATE.pid = _start_comfy_process()
+        STATE.running = True
+        deadline = time.time() + READY_TIMEOUT
+        while time.time() < deadline:
+            if _comfy_responds():
+                return {"ready": True}
+            time.sleep(2)
+        STATE.running = False
+        return {"ready": False, "error": "ComfyUI did not become ready in time"}
 
 
 @app.get("/status")

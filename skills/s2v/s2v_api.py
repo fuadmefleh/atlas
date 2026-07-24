@@ -77,9 +77,13 @@ def patch_workflow(workflow: dict, *, image_name: str, audio_name: str,
     aud = _find_node(workflow, class_type="LoadAudio")
     if aud:
         aud["inputs"]["audio"] = audio_name
-    pos = _find_node(workflow, class_type="CLIPTextEncode", title_contains="Positive")
-    if pos:
-        pos["inputs"]["text"] = prompt
+    # Only override the positive prompt when the user actually supplied one;
+    # a blank prompt would otherwise wipe the template's descriptive default
+    # motion prompt and degrade the result.
+    if prompt:
+        pos = _find_node(workflow, class_type="CLIPTextEncode", title_contains="Positive")
+        if pos:
+            pos["inputs"]["text"] = prompt
     for node in workflow.values():
         inp = node.get("inputs", {})
         # Only resize literal width/height (skip any that are graph links).
@@ -92,7 +96,9 @@ async def ensure_comfy_up() -> None:
     async with aiohttp.ClientSession() as session:
         async with session.post(
             f"{config.COMFY_LAUNCHER_URL}/ensure-up",
-            timeout=aiohttp.ClientTimeout(total=config.S2V_MAX_AUDIO_SECONDS + 240),
+            # Must exceed the launcher's own READY_TIMEOUT (300 s) so we don't
+            # abort while it is still legitimately booting ComfyUI.
+            timeout=aiohttp.ClientTimeout(total=360),
         ) as resp:
             data = await resp.json()
     if not data.get("ready"):

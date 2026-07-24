@@ -23,7 +23,8 @@ COMFY = "http://127.0.0.1:8188"
 
 
 async def main(template_path: str, out_path: str) -> None:
-    ui_workflow = json.load(open(template_path))
+    with open(template_path) as f:
+        ui_workflow = json.load(f)
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=["--no-sandbox"])
         page = await browser.new_page()
@@ -46,7 +47,8 @@ async def main(template_path: str, out_path: str) -> None:
 
     if not api:
         raise SystemExit("graphToPrompt returned empty output")
-    json.dump(api, open(out_path, "w"), indent=2)
+    with open(out_path, "w") as f:
+        json.dump(api, f, indent=2)
     print(f"wrote {out_path}: {len(api)} nodes")
     # Print a class_type -> [node ids] map to fill in the README node map.
     by_type: dict[str, list[str]] = {}

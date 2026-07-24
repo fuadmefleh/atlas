@@ -33,6 +33,17 @@ def test_patch_workflow_sets_inputs_and_preserves_length_link():
     assert wf["93"]["inputs"]["length"] == ["104", 0]
 
 
+def test_patch_workflow_blank_prompt_keeps_template_default():
+    wf = _fake_workflow()
+    wf["6"]["inputs"]["text"] = "template default motion prompt"
+    wf = api.patch_workflow(
+        wf, image_name="ref.png", audio_name="clip.wav",
+        prompt="", width=512, height=512,
+    )
+    # A blank prompt must NOT overwrite the template's descriptive default.
+    assert wf["6"]["inputs"]["text"] == "template default motion prompt"
+
+
 @pytest.mark.asyncio
 async def test_generate_happy_path(monkeypatch, tmp_path):
     img = tmp_path / "a.png"; img.write_bytes(b"img")

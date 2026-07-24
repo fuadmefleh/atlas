@@ -88,16 +88,22 @@ def _stop_comfy_process() -> None:
 @app.post("/ensure-up")
 def ensure_up() -> dict:
     STATE.last_used = time.time()
-    if STATE.running and _comfy_responds():
-        return {"ready": True}
-    if not STATE.running:
-        STATE.pid = _start_comfy_process()
+    # Trust the actual port check, not just STATE: if ComfyUI answers we're done
+    # (and we resync STATE in case it drifted).
+    if _comfy_responds():
         STATE.running = True
+        return {"ready": True}
+    # Not responding — (re)start it, even if STATE still thinks it's running.
+    # ComfyUI may have crashed or been killed outside the launcher's control;
+    # keying only off STATE.running would wedge us polling a dead server.
+    STATE.pid = _start_comfy_process()
+    STATE.running = True
     deadline = time.time() + READY_TIMEOUT
     while time.time() < deadline:
         if _comfy_responds():
             return {"ready": True}
         time.sleep(2)
+    STATE.running = False
     return {"ready": False, "error": "ComfyUI did not become ready in time"}
 
 

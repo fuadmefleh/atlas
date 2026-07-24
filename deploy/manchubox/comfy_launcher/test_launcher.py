@@ -13,18 +13,22 @@ _spec.loader.exec_module(launcher)
 
 @pytest.fixture
 def client(monkeypatch):
-    state = {"started": 0, "stopped": 0}
+    # `up` models whether ComfyUI's port actually answers: starting flips it up,
+    # stopping flips it down — so ensure-up's real port-check drives the tests.
+    state = {"started": 0, "stopped": 0, "up": False}
 
     def fake_start():
         state["started"] += 1
+        state["up"] = True
         return 4242  # fake pid
 
     def fake_stop():
         state["stopped"] += 1
+        state["up"] = False
 
     monkeypatch.setattr(launcher, "_start_comfy_process", fake_start)
     monkeypatch.setattr(launcher, "_stop_comfy_process", fake_stop)
-    monkeypatch.setattr(launcher, "_comfy_responds", lambda: True)
+    monkeypatch.setattr(launcher, "_comfy_responds", lambda: state["up"])
     launcher.STATE.reset()
     return TestClient(launcher.app), state
 
@@ -41,7 +45,16 @@ def test_ensure_up_noop_when_already_running(client):
     c, state = client
     c.post("/ensure-up")
     c.post("/ensure-up")
-    assert state["started"] == 1  # not restarted
+    assert state["started"] == 1  # comfy already answering -> not restarted
+
+
+def test_ensure_up_restarts_after_external_death(client):
+    c, state = client
+    c.post("/ensure-up")            # started once, comfy up
+    state["up"] = False            # ComfyUI crashed / killed outside the launcher
+    r = c.post("/ensure-up")
+    assert r.json() == {"ready": True}
+    assert state["started"] == 2   # self-healed: restarted despite stale STATE
 
 
 def test_status_reports_running(client):

@@ -39,7 +39,7 @@ def test_create_job_with_uploaded_image(client):
         "image": ("ref.png", io.BytesIO(b"imgdata"), "image/png"),
         "audio": ("clip.wav", io.BytesIO(b"auddata"), "audio/wav"),
     }
-    data = {"prompt": "wave hello", "resolution": "480p"}
+    data = {"prompt": "wave hello", "resolution": "512"}
     r = c.post("/api/chatty/s2v-jobs", files=files, data=data, **auth)
     assert r.status_code == 201, r.text
     assert r.json()["status"] in ("queued", "completed")
@@ -65,7 +65,7 @@ def test_subject_crud_and_use(client):
     # use subject in a job (no image upload)
     r2 = c.post("/api/chatty/s2v-jobs",
                 files={"audio": ("clip.wav", io.BytesIO(b"aud"), "audio/wav")},
-                data={"prompt": "hi", "subject_id": sid, "resolution": "480p"}, **auth)
+                data={"prompt": "hi", "subject_id": sid, "resolution": "512"}, **auth)
     assert r2.status_code == 201, r2.text
     # delete subject
     assert c.delete(f"/api/chatty/s2v-subjects/{sid}", **auth).status_code == 200
@@ -76,7 +76,7 @@ def test_list_and_delete_job(client):
     c.post("/api/chatty/s2v-jobs",
            files={"image": ("r.png", io.BytesIO(b"i"), "image/png"),
                   "audio": ("c.wav", io.BytesIO(b"a"), "audio/wav")},
-           data={"prompt": "x", "resolution": "480p"}, **auth)
+           data={"prompt": "x", "resolution": "512"}, **auth)
     jobs = c.get("/api/chatty/s2v-jobs", **auth).json()
     assert len(jobs) == 1
     jid = jobs[0]["id"]
@@ -109,7 +109,7 @@ def test_delete_job_removes_upload_dir(client):
         "image": ("r.png", io.BytesIO(b"i"), "image/png"),
         "audio": ("c.wav", io.BytesIO(b"a"), "audio/wav"),
     }
-    r = c.post("/api/chatty/s2v-jobs", files=files, data={"prompt": "x", "resolution": "480p"}, **auth)
+    r = c.post("/api/chatty/s2v-jobs", files=files, data={"prompt": "x", "resolution": "512"}, **auth)
     assert r.status_code == 201, r.text
     jid = r.json()["id"]
 

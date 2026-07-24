@@ -63,15 +63,35 @@ table below and drives `skills/s2v/s2v_api.py::patch_workflow` (which locates
 nodes by `class_type`/title, so it tolerates id changes).
 
 ### Workflow node map (skills/s2v/workflow_s2v.json)
-_Filled from the capture run. The S2V node is `WanSoundImageToVideo`._
+_Captured 2026-07-23 from ComfyUI 0.28.0 / templates 0.11.15. `patch_workflow`
+locates nodes by class_type (+ title), so ids are informational._
 
-| Purpose             | class_type            | node id(s) | input key(s)     |
-|---------------------|-----------------------|------------|------------------|
-| Reference image     | LoadImage             | _TBD_      | image            |
-| Driving audio       | LoadAudio             | _TBD_      | audio            |
-| Positive prompt     | CLIPTextEncode        | _TBD_      | text             |
-| S2V frame size      | WanSoundImageToVideo  | _TBD_      | width / height   |
-| S2V length          | WanSoundImageToVideo  | _TBD_      | length           |
+| Purpose             | class_type              | node id(s)      | input key(s)     |
+|---------------------|-------------------------|-----------------|------------------|
+| Reference image     | LoadImage               | 52              | image            |
+| Driving audio       | LoadAudio               | 58              | audio            |
+| Positive prompt     | CLIPTextEncode          | 6               | text             |
+| Negative prompt     | CLIPTextEncode          | 7               | text (untouched) |
+| Frame size          | WanSoundImageToVideo    | 93              | width / height   |
+| Speed LoRA (4-step) | LoraLoaderModelOnly     | 107             | lora_name        |
+| Audio→video (S2V)   | WanSoundImageToVideo    | 93              | —                |
+| Extend stages       | WanSoundImageToVideoExtend | 79:76, 85:184 | —                |
+| Mux audio + frames  | CreateVideo             | 82              | audio (from 58)  |
+
+**Length is fixed by structure, not patched.** `length` on every S2V stage is a
+LINK to a shared "Chunk Length" primitive (77 frames). 1 main + 2 Extend stages
+= 231 frames ≈ 14 s at 16 fps. Atlas trims the finished video to the audio's
+duration. Overwriting a linked `length` with an int breaks the graph, so
+`patch_workflow` deliberately leaves length wiring alone.
+
+**VRAM.** WAN 2.2 S2V's 3D attention over a 77-frame chunk is heavy: **512×512
+already peaks the A6000's 48 GB**; larger sizes OOM at the KSampler. Resolution
+options are 384 and 512 only.
+
+**Extra model beyond the four base files:** the template samples in 4 steps via
+`models/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors`
+(LightX2V) — `setup_comfyui.sh` downloads it; without it `/prompt` fails
+validation.
 
 ## Config on the Atlas side
 

@@ -7,8 +7,8 @@ server serves it at /api/chatty/chat-media/<file> (same path video_api.py uses).
 """
 import asyncio
 import json
-import math
 import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -43,11 +43,6 @@ def audio_seconds(path: Path) -> float:
     return float(json.loads(out)["format"]["duration"])
 
 
-def extension_count(seconds: float) -> int:
-    frames = seconds * 16
-    return max(1, math.ceil(frames / 77))
-
-
 def _find_node(workflow: dict, *, class_type: str, title_contains: Optional[str] = None):
     for node in workflow.values():
         if node.get("class_type") != class_type:
@@ -61,10 +56,20 @@ def _find_node(workflow: dict, *, class_type: str, title_contains: Optional[str]
 
 
 def patch_workflow(workflow: dict, *, image_name: str, audio_name: str,
-                   prompt: str, width: int, height: int, total_frames: int) -> dict:
-    """Inject job inputs into the graph. Nodes are located by class_type (and
-    title for the positive prompt) so the code survives node-id changes when the
-    template is re-captured. See deploy/manchubox/README.md 'Workflow node map'.
+                   prompt: str, width: int, height: int) -> dict:
+    """Inject job inputs into the WAN 2.2 S2V graph. Nodes are located by
+    class_type (and title for the positive prompt) so the code survives
+    node-id changes when the template is re-captured.
+
+    Only the reference image, driving audio, positive prompt, and the
+    WanSoundImageToVideo frame size are patched. Video length is NOT patched:
+    in the shipped template the ``length`` inputs are LINKS to a shared "Chunk
+    Length" primitive (77), and the total length is fixed by the number of
+    WanSoundImageToVideo(Extend) stages (~231 frames / ~14 s). Overwriting a
+    linked input with an int would break the graph. The finished video is
+    trimmed to the audio's duration afterwards instead. Only the width/height
+    literals on WanSoundImageToVideo carry both keys, so that node alone is
+    resized. See deploy/manchubox/README.md 'Workflow node map'.
     """
     img = _find_node(workflow, class_type="LoadImage")
     if img:
@@ -77,11 +82,9 @@ def patch_workflow(workflow: dict, *, image_name: str, audio_name: str,
         pos["inputs"]["text"] = prompt
     for node in workflow.values():
         inp = node.get("inputs", {})
-        if "width" in inp and "height" in inp:
+        # Only resize literal width/height (skip any that are graph links).
+        if isinstance(inp.get("width"), int) and isinstance(inp.get("height"), int):
             inp["width"], inp["height"] = width, height
-        for key in ("length", "num_frames", "video_length"):
-            if key in inp:
-                inp[key] = total_frames
     return workflow
 
 
@@ -150,6 +153,29 @@ async def _fetch_output(session: aiohttp.ClientSession, fileinfo: dict) -> bytes
         return await resp.read()
 
 
+def _trim_video_bytes(data: bytes, seconds: float) -> bytes:
+    """Trim the rendered video to the audio's duration.
+
+    The template always renders a fixed ~14 s (231 frames); CreateVideo muxes
+    the full audio in. Trimming to the audio length gives an output whose
+    duration matches the clip. Best-effort: on any ffmpeg failure the untrimmed
+    bytes are returned so a job never fails purely on the trim step.
+    """
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "in.mp4"
+        dst = Path(td) / "out.mp4"
+        src.write_bytes(data)
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(src), "-t", f"{seconds:.3f}",
+                 "-c:v", "libx264", "-c:a", "aac", str(dst)],
+                check=True, capture_output=True,
+            )
+            return dst.read_bytes()
+        except Exception:
+            return data
+
+
 def _save_video(data: bytes) -> str:
     filename = f"{uuid.uuid4()}.mp4"
     (_chat_uploads_dir() / filename).write_bytes(data)
@@ -159,7 +185,7 @@ def _save_video(data: bytes) -> str:
 async def generate_s2v(image_path: Path, audio_path: Path, *,
                        prompt: str, resolution: str) -> dict:
     try:
-        seconds = audio_seconds(audio_path)
+        seconds = await asyncio.to_thread(audio_seconds, audio_path)
         if seconds > config.S2V_MAX_AUDIO_SECONDS:
             return {"success": False,
                     "error": f"Audio is too long ({seconds:.0f}s > "
@@ -167,7 +193,6 @@ async def generate_s2v(image_path: Path, audio_path: Path, *,
 
         await ensure_comfy_up()
 
-        total_frames = extension_count(seconds) * 77
         width, height = config.S2V_RESOLUTIONS.get(
             resolution, config.S2V_RESOLUTIONS[config.S2V_DEFAULT_RESOLUTION])
 
@@ -176,12 +201,13 @@ async def generate_s2v(image_path: Path, audio_path: Path, *,
             audio_name = await _upload_asset(session, audio_path)
             workflow = patch_workflow(
                 _load_workflow(), image_name=image_name, audio_name=audio_name,
-                prompt=prompt, width=width, height=height, total_frames=total_frames)
+                prompt=prompt, width=width, height=height)
             prompt_id = await _submit(session, workflow)
             fileinfo = await _poll(session, prompt_id)
             video_bytes = await _fetch_output(session, fileinfo)
 
-        url = _save_video(video_bytes)
+        video_bytes = await asyncio.to_thread(_trim_video_bytes, video_bytes, seconds)
+        url = await asyncio.to_thread(_save_video, video_bytes)
         return {"success": True, "url": url, "duration_seconds": round(seconds, 1),
                 "resolution": resolution}
     except Exception as e:  # noqa: BLE001 - surfaced to the user as job.error

@@ -4,6 +4,8 @@ import skills.s2v.s2v_api as api
 
 
 def _fake_workflow():
+    # Mirrors the real captured graph: the WanSoundImageToVideo node has literal
+    # width/height but its `length` is a LINK to a shared Chunk-Length primitive.
     return {
         "6": {"class_type": "CLIPTextEncode",
               "inputs": {"text": ""}, "_meta": {"title": "CLIP Text Encode (Positive Prompt)"}},
@@ -11,29 +13,24 @@ def _fake_workflow():
               "inputs": {"text": "bad"}, "_meta": {"title": "CLIP Text Encode (Negative Prompt)"}},
         "52": {"class_type": "LoadImage", "inputs": {"image": "old.png"}},
         "60": {"class_type": "LoadAudio", "inputs": {"audio": "old.wav"}},
-        "48": {"class_type": "WanS2VSampler",
-               "inputs": {"width": 512, "height": 512, "length": 77}},
+        "93": {"class_type": "WanSoundImageToVideo",
+               "inputs": {"width": 640, "height": 640, "length": ["104", 0]}},
     }
 
 
-def test_extension_count():
-    assert api.extension_count(1) == 1       # ceil(16/77)=1
-    assert api.extension_count(5) == 2       # ceil(80/77)=2
-    assert api.extension_count(0) == 1       # floor
-
-
-def test_patch_workflow_sets_all_inputs():
+def test_patch_workflow_sets_inputs_and_preserves_length_link():
     wf = api.patch_workflow(
         _fake_workflow(), image_name="ref.png", audio_name="clip.wav",
-        prompt="wave hello", width=832, height=480, total_frames=154,
+        prompt="wave hello", width=832, height=480,
     )
     assert wf["52"]["inputs"]["image"] == "ref.png"
     assert wf["60"]["inputs"]["audio"] == "clip.wav"
     assert wf["6"]["inputs"]["text"] == "wave hello"       # positive only
     assert wf["7"]["inputs"]["text"] == "bad"              # negative untouched
-    assert wf["48"]["inputs"]["width"] == 832
-    assert wf["48"]["inputs"]["height"] == 480
-    assert wf["48"]["inputs"]["length"] == 154
+    assert wf["93"]["inputs"]["width"] == 832
+    assert wf["93"]["inputs"]["height"] == 480
+    # The length LINK must be left intact (clobbering it with an int breaks the graph).
+    assert wf["93"]["inputs"]["length"] == ["104", 0]
 
 
 @pytest.mark.asyncio
@@ -67,6 +64,9 @@ async def test_generate_happy_path(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "_submit", fake_submit)
     monkeypatch.setattr(api, "_poll", fake_poll)
     monkeypatch.setattr(api, "_fetch_output", fake_fetch)
+
+    # Skip the real ffmpeg trim in the unit test.
+    monkeypatch.setattr(api, "_trim_video_bytes", lambda data, seconds: data)
 
     saved = {}
     monkeypatch.setattr(api, "_save_video", lambda data: saved.setdefault("url", "/api/chatty/chat-media/x.mp4"))

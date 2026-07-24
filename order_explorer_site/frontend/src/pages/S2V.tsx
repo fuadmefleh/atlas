@@ -13,7 +13,7 @@ import EmptyState from '../components/ui/EmptyState';
 import { useToast } from '../hooks/useToast';
 
 const POLL_MS = 3000;
-const RESOLUTIONS: S2VResolution[] = ['480p', '720p'];
+const RESOLUTIONS: S2VResolution[] = ['512', '384'];
 const ACTIVE: S2VJobStatus[] = ['queued', 'starting_comfy', 'uploading', 'generating', 'downloading'];
 
 const statusTone: Record<S2VJobStatus, 'neutral' | 'teal' | 'gold' | 'ember'> = {
@@ -33,7 +33,7 @@ const S2V: React.FC = () => {
   const [error, setError] = useState('');
 
   const [prompt, setPrompt] = useState('');
-  const [resolution, setResolution] = useState<S2VResolution>('480p');
+  const [resolution, setResolution] = useState<S2VResolution>('512');
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [subjectId, setSubjectId] = useState<string>('');
@@ -159,6 +159,9 @@ const S2V: React.FC = () => {
               <input type="file" accept="audio/*"
                      onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
                      className="block w-full text-sm text-ink" />
+              <p className="mt-1 text-[11px] text-muted">
+                The video length matches your audio, up to ~14&nbsp;s.
+              </p>
             </div>
 
             <div>
@@ -173,7 +176,7 @@ const S2V: React.FC = () => {
                 <label className="mb-1.5 block text-xs font-medium text-ink-dim">Resolution</label>
                 <select value={resolution} onChange={(e) => setResolution(e.target.value as S2VResolution)}
                   className="rounded-lg border border-line bg-bg px-3 py-2 text-sm text-ink outline-none focus:border-signal">
-                  {RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
+                  {RESOLUTIONS.map((r) => <option key={r} value={r}>{r} × {r}</option>)}
                 </select>
               </div>
               <button onClick={handleSubmit} disabled={submitting || !audioFile || (!imageFile && !subjectId)}

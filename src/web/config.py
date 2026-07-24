@@ -76,6 +76,23 @@ S2V_RESOLUTIONS = {
 S2V_JOBS_DIR = PROJECT_ROOT / "data" / "s2v_jobs"
 S2V_SUBJECTS_DIR = PROJECT_ROOT / "data" / "s2v_subjects"
 
+# ── Image Generation (FLUX.2 [klein] on ComfyUI @ manchubox) ────────────────
+# Same on-demand ComfyUI as S2V (COMFY_LAUNCHER_URL / COMFY_URL above). FLUX.2
+# needs the whole GPU, so imagegen_api sends {"exclusive_gpu": true} to the
+# launcher, which stops the resident llama-server (~26 GB) for the job and
+# restarts it when ComfyUI goes idle. See deploy/manchubox/.
+IMAGEGEN_DEFAULT_RESOLUTION = os.getenv("IMAGEGEN_DEFAULT_RESOLUTION", "1024x1024")
+# Label -> (width, height) for EmptyFlux2LatentImage / Flux2Scheduler. With
+# llama paused the full 48 GB A6000 is free, so ~1 MP resolutions run with
+# headroom (klein-9b fp8 ~9 GB + Qwen3-8B fp8 encoder ~8.5 GB + VAE).
+IMAGEGEN_RESOLUTIONS = {
+    "1024x1024": (1024, 1024),
+    "1024x1536": (1024, 1536),
+    "1536x1024": (1536, 1024),
+}
+IMAGEGEN_JOBS_DIR = PROJECT_ROOT / "data" / "imagegen_jobs"
+IMAGEGEN_SUBJECTS_DIR = PROJECT_ROOT / "data" / "imagegen_subjects"
+
 # ── Code browser ──────────────────────────────────────────────────────────────
 CODE_EXCLUDE_DIRS = {
     ".git", "venv", "env", "ENV", "node_modules", "__pycache__",

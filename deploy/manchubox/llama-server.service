@@ -1,0 +1,31 @@
+[Unit]
+# Resident Qwen3-27B llama-server (port 8080) — the box's always-on chat model.
+# Managed as a systemd --user unit so comfy-launcher can stop it to free VRAM
+# for an exclusive-GPU FLUX.2 image job and start it again afterward. Replaces
+# the old hand-started terminal process. Command mirrors that exact invocation.
+Description=llama-server (Qwen3-27B) for Atlas — GPU-arbitrated by comfy-launcher
+After=default.target
+
+[Service]
+Type=simple
+# Same dir the process ran from; the binary finds its libggml*.so via rpath
+# ($ORIGIN) and CUDA from the system path, so no LD_LIBRARY_PATH is needed.
+WorkingDirectory=/home/foo/llama.cpp/build-lite/bin
+ExecStart=/home/foo/llama.cpp/build-lite/bin/llama-server \
+  --model /home/foo/models/qwen3-27b/Qwen3.6-27B-Q4_K_M.gguf \
+  --host 0.0.0.0 --port 8080 \
+  --jinja --metrics \
+  --ctx-size 262144 --n-predict -1 \
+  --n-gpu-layers all --threads 16 \
+  --flash-attn on \
+  --batch-size 4096 --ubatch-size 2048 \
+  --cache-type-k q8_0 --cache-type-v q8_0 \
+  --no-mmap --fit off \
+  --parallel 2 --cont-batching
+# Auto-restart only on crashes; an explicit `systemctl --user stop` (the pause
+# path) is a clean stop and is NOT auto-restarted, which is what we want.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

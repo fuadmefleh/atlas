@@ -1,0 +1,87 @@
+{
+  "10": {
+    "class_type": "UNETLoader",
+    "inputs": {"unet_name": "flux-2-klein-9b-fp8.safetensors", "weight_dtype": "default"},
+    "_meta": {"title": "Load Diffusion Model"}
+  },
+  "11": {
+    "class_type": "CLIPLoader",
+    "inputs": {"clip_name": "qwen_3_8b_fp8mixed.safetensors", "type": "flux2"},
+    "_meta": {"title": "Load CLIP"}
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "inputs": {"vae_name": "flux2-vae.safetensors"},
+    "_meta": {"title": "Load VAE"}
+  },
+  "20": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {"text": "same subject, new scene", "clip": ["11", 0]},
+    "_meta": {"title": "CLIP Text Encode (Positive)"}
+  },
+  "21": {
+    "class_type": "FluxGuidance",
+    "inputs": {"conditioning": ["20", 0], "guidance": 4.0},
+    "_meta": {"title": "FluxGuidance"}
+  },
+  "50": {
+    "class_type": "LoadImage",
+    "inputs": {"image": "ref.png"},
+    "_meta": {"title": "Load Image"}
+  },
+  "51": {
+    "class_type": "FluxKontextImageScale",
+    "inputs": {"image": ["50", 0]},
+    "_meta": {"title": "FluxKontextImageScale"}
+  },
+  "52": {
+    "class_type": "VAEEncode",
+    "inputs": {"pixels": ["51", 0], "vae": ["12", 0]},
+    "_meta": {"title": "VAE Encode"}
+  },
+  "53": {
+    "class_type": "ReferenceLatent",
+    "inputs": {"conditioning": ["21", 0], "latent": ["52", 0]},
+    "_meta": {"title": "Set Reference Latent"}
+  },
+  "30": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {"width": 1024, "height": 1024, "batch_size": 1},
+    "_meta": {"title": "Empty Flux 2 Latent"}
+  },
+  "31": {
+    "class_type": "Flux2Scheduler",
+    "inputs": {"steps": 20, "width": 1024, "height": 1024},
+    "_meta": {"title": "Flux2Scheduler"}
+  },
+  "32": {
+    "class_type": "KSamplerSelect",
+    "inputs": {"sampler_name": "euler"},
+    "_meta": {"title": "KSamplerSelect"}
+  },
+  "33": {
+    "class_type": "RandomNoise",
+    "inputs": {"noise_seed": 0},
+    "_meta": {"title": "RandomNoise"}
+  },
+  "34": {
+    "class_type": "BasicGuider",
+    "inputs": {"model": ["10", 0], "conditioning": ["53", 0]},
+    "_meta": {"title": "BasicGuider"}
+  },
+  "35": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {"noise": ["33", 0], "guider": ["34", 0], "sampler": ["32", 0], "sigmas": ["31", 0], "latent_image": ["30", 0]},
+    "_meta": {"title": "SamplerCustomAdvanced"}
+  },
+  "40": {
+    "class_type": "VAEDecode",
+    "inputs": {"samples": ["35", 0], "vae": ["12", 0]},
+    "_meta": {"title": "VAE Decode"}
+  },
+  "41": {
+    "class_type": "SaveImage",
+    "inputs": {"images": ["40", 0], "filename_prefix": "flux2_edit"},
+    "_meta": {"title": "Save Image"}
+  }
+}

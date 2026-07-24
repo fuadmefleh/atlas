@@ -1311,6 +1311,84 @@ export const deleteS2VSubject = async (id: string): Promise<void> => {
   await chattyApi.delete(`/api/chatty/s2v-subjects/${id}`);
 };
 
+// ── Image Generation (FLUX.2 klein) ────────────────────────────────────────
+export type ImageGenJobStatus =
+  | 'queued' | 'starting_comfy' | 'uploading' | 'generating'
+  | 'downloading' | 'completed' | 'failed';
+export type ImageGenResolution = '1024x1024' | '1024x1536' | '1536x1024';
+
+export interface ImageGenJob {
+  id: string;
+  prompt: string;
+  resolution: string;
+  seed: number | null;
+  subject_id: string | null;
+  status: ImageGenJobStatus;
+  url: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImageGenSubject {
+  id: string;
+  name: string;
+  image_filename: string;
+  created_at: string;
+}
+
+export const fetchImageGenJobs = async (limit = 50): Promise<ImageGenJob[]> => {
+  const res = await chattyApi.get<ImageGenJob[]>('/api/chatty/imagegen-jobs', { params: { limit } });
+  return res.data;
+};
+
+export const createImageGenJob = async (args: {
+  prompt: string;
+  resolution: ImageGenResolution;
+  image?: File | null;
+  subjectId?: string | null;
+  seed?: number | null;
+}): Promise<ImageGenJob> => {
+  const form = new FormData();
+  form.append('prompt', args.prompt);
+  form.append('resolution', args.resolution);
+  if (args.image) form.append('image', args.image);
+  if (args.subjectId) form.append('subject_id', args.subjectId);
+  if (args.seed != null) form.append('seed', String(args.seed));
+  const res = await chattyApi.post<ImageGenJob>('/api/chatty/imagegen-jobs', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return res.data;
+};
+
+export const getImageGenJob = async (id: string): Promise<ImageGenJob> => {
+  const res = await chattyApi.get<ImageGenJob>(`/api/chatty/imagegen-jobs/${id}`);
+  return res.data;
+};
+
+export const deleteImageGenJob = async (id: string): Promise<void> => {
+  await chattyApi.delete(`/api/chatty/imagegen-jobs/${id}`);
+};
+
+export const fetchImageGenSubjects = async (): Promise<ImageGenSubject[]> => {
+  const res = await chattyApi.get<ImageGenSubject[]>('/api/chatty/imagegen-subjects');
+  return res.data;
+};
+
+export const createImageGenSubject = async (name: string, image: File): Promise<ImageGenSubject> => {
+  const form = new FormData();
+  form.append('name', name);
+  form.append('image', image);
+  const res = await chattyApi.post<ImageGenSubject>('/api/chatty/imagegen-subjects', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return res.data;
+};
+
+export const deleteImageGenSubject = async (id: string): Promise<void> => {
+  await chattyApi.delete(`/api/chatty/imagegen-subjects/${id}`);
+};
+
 // ── UI Taste Auditor ─────────────────────────────────────────────────────────
 export type AuditSeverity = 'critical' | 'warning' | 'info';
 

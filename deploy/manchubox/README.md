@@ -110,3 +110,72 @@ validation.
 `COMFY_LAUNCHER_URL=http://192.168.18.150:8189`,
 `COMFY_URL=http://192.168.18.150:8188`,
 `S2V_IDLE_TIMEOUT`, `S2V_MAX_AUDIO_SECONDS`, `S2V_DEFAULT_RESOLUTION`.
+
+---
+
+# Image Generation — FLUX.2 [klein] (same box, same ComfyUI)
+
+The Atlas **Image Generation** page (`skills/imagegen`) reuses this box's
+ComfyUI + comfy-launcher. It runs **FLUX.2 [klein] 9B** for text-to-image and
+single-reference editing.
+
+## Models (fp8, ~18 GB) — `dl_flux2.sh`
+
+```bash
+bash ~/comfy/dl_flux2.sh   # -> models/{diffusion_models,text_encoders,vae}/
+```
+
+| File | Folder | Source |
+|------|--------|--------|
+| `flux-2-klein-9b-fp8.safetensors` | diffusion_models | ungated mirror (BFL repo is gated) |
+| `qwen_3_8b_fp8mixed.safetensors`  | text_encoders    | `Comfy-Org/vae-text-encorder-for-flux-klein-9b` |
+| `flux2-vae.safetensors`           | vae              | `Comfy-Org/flux2-dev` |
+
+## GPU arbitration — pausing llama-server
+
+FLUX.2 needs the whole 48 GB, but the resident **`llama-server` (Qwen3-27B,
+:8080)** holds ~26 GB. It is now a **systemd --user unit**
+(`llama-server.service`, replacing the old hand-started process) so the launcher
+can free it for a job:
+
+- Image jobs call the launcher's `POST /ensure-up` with `{"exclusive_gpu": true}`
+  → the launcher runs `systemctl --user stop llama-server` (a SIGSTOP would keep
+  the VRAM; only stopping the process frees it) **before** starting ComfyUI.
+- When the idle reaper stops ComfyUI, the launcher runs
+  `systemctl --user start llama-server`. Overlapping image jobs pause once and
+  resume once; a launcher restart with ComfyUI dead but llama stopped self-heals.
+- **S2V jobs omit `exclusive_gpu` and are unchanged** (they still share the GPU
+  with llama). `/status` now reports `llama_paused`.
+
+Cost: ~10–30 s of Qwen chat downtime per image session while the 27B reloads.
+
+Install:
+```bash
+cp comfy_launcher/launcher.py ~/comfy/comfy_launcher/
+cp llama-server.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now llama-server   # replaces the manual launch
+systemctl --user restart comfy-launcher
+```
+
+### FLUX.2 node map (skills/imagegen/workflow_flux2_*.json)
+`imagegen_api.patch_workflow` locates nodes by class_type (+ title), so ids are
+informational.
+
+| Purpose            | class_type            | input key(s)      |
+|--------------------|-----------------------|-------------------|
+| Diffusion model    | UNETLoader            | unet_name         |
+| Text encoder       | CLIPLoader            | clip_name, type=flux2 |
+| VAE                | VAELoader             | vae_name          |
+| Positive prompt    | CLIPTextEncode        | text              |
+| Size               | EmptyFlux2LatentImage / Flux2Scheduler | width / height |
+| Seed               | RandomNoise           | noise_seed        |
+| Reference (edit)   | LoadImage → VAEEncode → ReferenceLatent | image |
+| Output             | VAEDecode → SaveImage | —                 |
+
+The **edit** graph adds the LoadImage → VAEEncode → ReferenceLatent branch; the
+**t2i** graph omits it (a LoadImage with no file errors). `imagegen_api` picks
+the graph based on whether the job supplied a reference.
+
+Atlas config (`src/web/config.py`): `IMAGEGEN_RESOLUTIONS`,
+`IMAGEGEN_DEFAULT_RESOLUTION` (reuses `COMFY_LAUNCHER_URL` / `COMFY_URL`).

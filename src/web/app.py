@@ -43,6 +43,9 @@ from src.web.routers import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Refuse to serve an unprotected dashboard. Guards the
+    # `uvicorn chatty_web_server:app` path too, not just `python chatty_web_server.py`.
+    config.require_api_key_configured()
     state.skills_manager = SkillsManager()
     await state.skills_manager.load_skills()
     print(f"[chatty-web] Loaded {len(state.skills_manager.skills)} skills")

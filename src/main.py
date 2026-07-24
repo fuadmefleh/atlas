@@ -1444,13 +1444,11 @@ async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_send_reply(update.message, "❌ Please share your own contact information.")
             return
         
-        # Get phone number and normalize (remove + and spaces)
-        phone_number = contact.phone_number.replace("+", "").replace(" ", "").replace("-", "")
-        
-        # Check if phone number matches allowed number
-        allowed_number = config.ALLOWED_PHONE_NUMBER.replace("+", "").replace(" ", "").replace("-", "")
-        
-        if phone_number.endswith(allowed_number) or allowed_number.endswith(phone_number):
+        # Normalize for storage; authorization is decided by is_phone_authorized,
+        # which fails closed when ALLOWED_PHONE_NUMBER is unset.
+        phone_number = config.normalize_phone(contact.phone_number)
+
+        if config.is_phone_authorized(contact.phone_number, config.ALLOWED_PHONE_NUMBER):
             # Authorize user
             authorized_users[user_id] = phone_number
             _save_authorized_users()
@@ -1652,7 +1650,14 @@ def main():
     """Start the bot."""
     # Suppress noisy httpx logging
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    
+
+    # Telegram is optional: without a bot token there is nothing for this
+    # process to do, so exit cleanly (dashboard-only deployment) rather than
+    # crash-looping under pm2/compose's restart policy.
+    if not config.TELEGRAM_BOT_TOKEN:
+        logger.info("TELEGRAM_BOT_TOKEN not set - dashboard-only mode, bot not started.")
+        return
+
     # Create application
     application = Application.builder().token(config.TELEGRAM_BOT_TOKEN).post_init(post_init).post_shutdown(post_shutdown).build()
     

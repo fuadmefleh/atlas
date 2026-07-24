@@ -3,7 +3,7 @@
 # (see docker-compose.yml's `command:` override per service).
 FROM python:3.12-slim
 
-ARG INSTALL_FACE_RECOGNITION=true
+ARG INSTALL_FACE_RECOGNITION=false
 
 # git            - self_upgrade_manager.py runs `git worktree`/`commit`/merge
 #                  against a live checkout; this fails hard without it.

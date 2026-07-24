@@ -31,14 +31,16 @@ else:
 
 # STT (speech-to-text) provider — used by the iOS-companion audio ingestion
 # endpoint (POST /api/chatty/audio); the Telegram bot has no voice-message
-# handling. "whisperx_http" (default) talks to an external WhisperX server
+# handling. "off" (default) disables transcription so a fresh install doesn't
+# hang on an STT server it isn't running; set one of the backends below to
+# enable it. "whisperx_http" talks to an external WhisperX server
 # (diarization + speaker embeddings); "openai" uses OpenAI's transcription
 # API (no diarization); "local_whisper" runs faster-whisper in-process (no
 # external server/API key, no diarization) - see requirements-local-stt.txt;
 # "parakeet" talks to a parakeet.cpp parakeet-server (github.com/mudler/
 # parakeet.cpp), an OpenAI-compatible transcription server run separately
 # (no diarization).
-STT_PROVIDER = os.getenv("STT_PROVIDER", "whisperx_http")
+STT_PROVIDER = os.getenv("STT_PROVIDER", "off")
 STT_ENGINE_URL = os.getenv("STT_ENGINE_URL", "http://127.0.0.1:8003")
 STT_OPENAI_MODEL = os.getenv("STT_OPENAI_MODEL", "whisper-1")
 STT_LOCAL_MODEL_SIZE = os.getenv("STT_LOCAL_MODEL_SIZE", "base")
@@ -48,11 +50,12 @@ STT_PARAKEET_MODEL = os.getenv("STT_PARAKEET_MODEL", "parakeet")
 
 # TTS (text-to-speech) provider - used by the Telegram bot's speak_text skill
 # (skills/tts/) to reply with a real voice message instead of/alongside text.
-#   local (default) - the tts_engine_api microservice already running on
+#   off (default) - speech synthesis disabled; the bot replies with text only.
+#   local - the tts_engine_api microservice already running on
 #     this machine (kokoro/mms/chatterbox engines), no API key needed.
 #   elevenlabs - ElevenLabs API, requires ELEVENLABS_API_KEY.
 #   openai - OpenAI's audio.speech API, reuses OPENAI_API_KEY.
-TTS_PROVIDER = os.getenv("TTS_PROVIDER", "local")
+TTS_PROVIDER = os.getenv("TTS_PROVIDER", "off")
 TTS_LOCAL_ENGINE_URL = os.getenv("TTS_LOCAL_ENGINE_URL", "http://127.0.0.1:8002")
 TTS_LOCAL_ENGINE_ENGINE = os.getenv("TTS_LOCAL_ENGINE_ENGINE", "kokoro")
 TTS_LOCAL_ENGINE_VOICE = os.getenv("TTS_LOCAL_ENGINE_VOICE", "af_sky")
@@ -137,7 +140,7 @@ HOME_LOCATION = os.getenv("HOME_LOCATION", "")
 # SearXNG Configuration (self-hosted web search). Defaults to the SearXNG
 # instance already running system-wide on this host; see docker-compose.yml
 # for standing up a dedicated instance if you don't have one.
-SEARXNG_BASE_URL = os.getenv("SEARXNG_BASE_URL", "http://localhost:8081")
+SEARXNG_BASE_URL = os.getenv("SEARXNG_BASE_URL", "http://localhost:8090")
 
 # Self-Upgrade Configuration: Atlas periodically thinks of improvements to
 # make to its own codebase (see src/managers/self_upgrade_manager.py). Each
@@ -216,19 +219,50 @@ When responding:
 4. Think through complex problems step by step
 """
 
+def normalize_phone(number: str) -> str:
+    """Strip formatting (+, spaces, dashes) so numbers compare on digits alone."""
+    return (number or "").replace("+", "").replace(" ", "").replace("-", "")
+
+
+def is_phone_authorized(phone_number: str, allowed_number: str) -> bool:
+    """True iff a shared contact matches the single allowed number.
+
+    Fails closed: when ALLOWED_PHONE_NUMBER is unset (or only formatting
+    characters), nobody is authorized. Compares the full normalized numbers -
+    NOT a suffix match - so neither a bare local number nor a short fragment
+    can satisfy a configured international number.
+    """
+    allowed = normalize_phone(allowed_number)
+    if not allowed:
+        return False
+    return normalize_phone(phone_number) == allowed
+
+
+def find_config_errors(chat_provider, openai_api_key, anthropic_api_key):
+    """Return configuration errors for the selected chat provider.
+
+    Only the key the provider actually uses is required. TELEGRAM_BOT_TOKEN is
+    intentionally not checked here - it is optional (a dashboard-only deploy runs
+    without it), and main() short-circuits to dashboard-only mode when it's absent.
+    """
+    errors = []
+    if chat_provider == "anthropic":
+        if not anthropic_api_key:
+            errors.append("CHAT_PROVIDER=anthropic but ANTHROPIC_API_KEY is not set")
+    elif chat_provider == "local":
+        pass  # a local OpenAI-compatible server needs no API key
+    else:  # openai (the default)
+        if not openai_api_key:
+            errors.append("CHAT_PROVIDER=openai but OPENAI_API_KEY is not set")
+    return errors
+
+
 def validate_config():
     """Validate required configuration."""
-    errors = []
-    
-    if not OPENAI_API_KEY:
-        errors.append("OPENAI_API_KEY is not set")
-    
-    if not TELEGRAM_BOT_TOKEN:
-        errors.append("TELEGRAM_BOT_TOKEN is not set")
-    
+    errors = find_config_errors(CHAT_PROVIDER, OPENAI_API_KEY, ANTHROPIC_API_KEY)
     if errors:
         raise ValueError(f"Configuration errors: {', '.join(errors)}")
-    
+
     # Create directories if they don't exist
     MEMORY_DIR.mkdir(exist_ok=True)
     SKILLS_DIR.mkdir(exist_ok=True)

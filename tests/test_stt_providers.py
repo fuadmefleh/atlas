@@ -22,6 +22,14 @@ def reset_singleton():
     factory._stt_singleton = None
 
 
+def test_off_provider_raises_clear_error_not_whisperx_fallthrough(monkeypatch):
+    # Default STT_PROVIDER is now "off"; it must produce an actionable error,
+    # NOT silently fall through to the WhisperX server on a dead port.
+    monkeypatch.setattr(config, "STT_PROVIDER", "off")
+    with pytest.raises(RuntimeError, match="STT_PROVIDER"):
+        factory.get_stt_provider()
+
+
 @pytest.mark.asyncio
 async def test_openai_transcription_provider_returns_text_only():
     provider = OpenAITranscriptionProvider(api_key="sk-test", model="whisper-1")

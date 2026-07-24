@@ -31,10 +31,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.web.app import create_app
-from src.web.config import PORT
+from src.web.config import PORT, require_api_key_configured
 
 app = create_app()
 
 if __name__ == "__main__":
     import uvicorn
+
+    # Fail fast with a clear message rather than serving an unprotected dashboard.
+    require_api_key_configured()
     uvicorn.run("chatty_web_server:app", host="0.0.0.0", port=PORT, reload=False)

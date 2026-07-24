@@ -13,7 +13,36 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-API_KEY = os.getenv("CHATTY_WEB_API_KEY", "changeme")
+def resolve_api_key(raw):
+    """Return a usable dashboard API key or raise with actionable guidance.
+
+    There is deliberately no default: the API key is the only thing gating the
+    dashboard, so an unset (or placeholder) value must stop the server from
+    starting rather than silently ship a known credential.
+    """
+    if not raw or not raw.strip():
+        raise RuntimeError(
+            "CHATTY_WEB_API_KEY is not set. Set it to a long random secret "
+            "(e.g. `openssl rand -hex 32`) before starting the web server - "
+            "it is the only thing protecting the dashboard."
+        )
+    if raw.strip() == "changeme":
+        raise RuntimeError(
+            "CHATTY_WEB_API_KEY is still the placeholder 'changeme'. Replace it "
+            "with a long random secret (e.g. `openssl rand -hex 32`)."
+        )
+    return raw
+
+
+# May be None at import; the value is validated at server startup (see
+# require_api_key_configured() and chatty_web_server.py) so importing the app
+# for tests or tooling never requires the secret to be present.
+API_KEY = os.getenv("CHATTY_WEB_API_KEY")
+
+
+def require_api_key_configured():
+    """Validate CHATTY_WEB_API_KEY at server startup; raises if unusable."""
+    resolve_api_key(API_KEY)
 WEB_USER_ID = os.getenv("WEB_USER_ID", "")
 REMINDERS_DIR = PROJECT_ROOT / "reminders"
 MEMORY_DIR = PROJECT_ROOT / "memory"

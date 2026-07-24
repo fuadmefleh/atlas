@@ -12,6 +12,12 @@ _stt_singleton: Optional[STTProvider] = None
 def get_stt_provider() -> STTProvider:
     global _stt_singleton
     if _stt_singleton is None:
+        if config.STT_PROVIDER == "off":
+            raise RuntimeError(
+                "STT is disabled (STT_PROVIDER=off). Set STT_PROVIDER to a real "
+                "backend (openai, whisperx_http, local_whisper, parakeet) to "
+                "enable audio transcription."
+            )
         if config.STT_PROVIDER == "openai":
             from .openai_provider import OpenAITranscriptionProvider
             _stt_singleton = OpenAITranscriptionProvider(

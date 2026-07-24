@@ -126,8 +126,9 @@ A few things worth knowing about this setup:
   for why it's a separate container instead of giving the bot container
   Docker-socket access directly.
 - `face-recognition` (the `facial_recognition` skill's `dlib` dependency) is
-  a slow from-source build; skip it with
-  `docker compose build --build-arg INSTALL_FACE_RECOGNITION=false`.
+  a slow from-source build and is **off by default** so the image builds fast
+  and fits a small droplet. Enable it with
+  `docker compose build --build-arg INSTALL_FACE_RECOGNITION=true`.
 - The `pi` coding-agent CLI (used by self-upgrade/feature requests) has no
   public install package, so it's not baked into the image — mount your own
   binary at `./docker/pi-bin/pi` and its config at `./docker/pi-config/` (see

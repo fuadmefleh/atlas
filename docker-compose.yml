@@ -19,7 +19,7 @@ services:
       context: .
       dockerfile: Dockerfile.app
       args:
-        INSTALL_FACE_RECOGNITION: "${INSTALL_FACE_RECOGNITION:-true}"
+        INSTALL_FACE_RECOGNITION: "${INSTALL_FACE_RECOGNITION:-false}"
     container_name: chatty-bot
     command: ["python", "-m", "src.main"]
     env_file: .env
@@ -44,7 +44,7 @@ services:
       context: .
       dockerfile: Dockerfile.app
       args:
-        INSTALL_FACE_RECOGNITION: "${INSTALL_FACE_RECOGNITION:-true}"
+        INSTALL_FACE_RECOGNITION: "${INSTALL_FACE_RECOGNITION:-false}"
     container_name: chatty-web-server
     command: ["python", "chatty_web_server.py"]
     env_file: .env

@@ -196,6 +196,14 @@ async def test_dispatcher_unknown_provider_raises():
         await providers.synthesize("hello", provider="bogus")
 
 
+@pytest.mark.asyncio
+async def test_dispatcher_off_provider_raises_disabled_error():
+    # Default TTS_PROVIDER is now "off"; the error must say TTS is disabled
+    # rather than list it as just another unknown provider.
+    with pytest.raises(ValueError, match="disabled"):
+        await providers.synthesize("hello", provider="off")
+
+
 # --- SpeakTextTool ---
 
 @pytest.mark.asyncio

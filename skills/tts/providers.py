@@ -120,6 +120,11 @@ async def synthesize(text: str, provider: Optional[str] = None, **kwargs) -> byt
     monkeypatch/override those module-level functions directly.
     """
     provider = provider or config.TTS_PROVIDER
+    if provider == "off":
+        raise ValueError(
+            "TTS is disabled (TTS_PROVIDER=off). Set TTS_PROVIDER to a real "
+            f"backend {list(_VALID_PROVIDERS)} to enable speech synthesis."
+        )
     if provider == "local":
         return await synthesize_local(text, **kwargs)
     if provider == "elevenlabs":

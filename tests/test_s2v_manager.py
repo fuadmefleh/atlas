@@ -1,0 +1,43 @@
+import importlib
+
+import pytest
+
+
+@pytest.fixture
+def mgr(tmp_path, monkeypatch):
+    from src.web import config as web_config
+    monkeypatch.setattr(web_config, "S2V_JOBS_DIR", tmp_path / "s2v_jobs")
+    monkeypatch.setattr(web_config, "S2V_SUBJECTS_DIR", tmp_path / "s2v_subjects")
+    import skills.s2v.s2v_manager as m
+    importlib.reload(m)
+    return m
+
+
+def test_create_and_get_job(mgr):
+    job = mgr.create_job(prompt="wave hello", resolution="480p")
+    assert job["status"] == "queued"
+    assert job["resolution"] == "480p"
+    assert job["url"] is None
+    fetched = mgr.get_job(job["id"])
+    assert fetched["prompt"] == "wave hello"
+
+
+def test_update_job(mgr):
+    job = mgr.create_job(prompt="x", resolution="480p")
+    updated = mgr.update_job(job["id"], status="completed", url="/api/chatty/chat-media/a.mp4")
+    assert updated["status"] == "completed"
+    assert updated["url"].endswith("a.mp4")
+
+
+def test_list_jobs_recent_first(mgr):
+    a = mgr.create_job(prompt="a", resolution="480p")
+    b = mgr.create_job(prompt="b", resolution="480p")
+    ids = [j["id"] for j in mgr.list_jobs()]
+    assert ids[0] == b["id"] and ids[1] == a["id"]
+
+
+def test_delete_job(mgr):
+    job = mgr.create_job(prompt="x", resolution="480p")
+    assert mgr.delete_job(job["id"]) is True
+    assert mgr.get_job(job["id"]) is None
+    assert mgr.delete_job("nope") is False

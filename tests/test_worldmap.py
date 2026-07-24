@@ -22,6 +22,8 @@ from src.managers.worldmap.registry import (
     parse_acled,
     parse_eonet,
     parse_firms,
+    parse_gdacs,
+    parse_iss,
     parse_opensky,
     parse_usgs,
     parse_waqi,
@@ -120,6 +122,35 @@ def test_parse_waqi_skips_missing_aqi():
     assert len(feats) == 1
     assert feats[0].meta["aqi"] == 210
     assert feats[0].severity == pytest.approx(210 / 300.0)
+
+
+def test_parse_gdacs_alertlevel_severity_and_type():
+    raw = {"features": [{
+        "geometry": {"type": "Point", "coordinates": [168.0, -17.0]},
+        "properties": {"eventid": "e1", "eventtype": "EQ", "eventname": "",
+                       "alertlevel": "Orange", "country": "Vanuatu", "fromdate": "2026-07-24T21:37:56",
+                       "severitydata": {"severitytext": "Magnitude 6M"},
+                       "url": {"report": "https://gdacs/e1"}},
+    }]}
+    feats = parse_gdacs(raw, "disaster_alerts")
+    assert len(feats) == 1
+    f = feats[0]
+    assert f.lat == -17.0 and f.lon == 168.0
+    assert f.title == "Earthquake — Vanuatu"  # eventtype code expanded, country as name
+    assert f.severity == pytest.approx(0.6)   # Orange
+    assert f.sources[0]["url"] == "https://gdacs/e1"
+
+
+def test_parse_iss_single_object():
+    feats = parse_iss({"name": "iss", "latitude": -29.1, "longitude": 173.4,
+                       "altitude": 423.2, "velocity": 27575.6}, "iss")
+    assert len(feats) == 1
+    assert feats[0].lat == -29.1 and feats[0].lon == 173.4
+    assert feats[0].meta["altitudeKm"] == pytest.approx(423.2)
+
+
+def test_parse_iss_rejects_non_dict():
+    assert parse_iss([], "iss") == []
 
 
 def test_parse_acled_uses_fatalities_for_severity():

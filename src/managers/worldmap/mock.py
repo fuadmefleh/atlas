@@ -42,6 +42,11 @@ _MOCK: dict[str, list[MapFeature]] = {
     "volcanoes": [
         _f("volcanoes", "1", -8.242, 118.001, "Volcanic activity — Indonesia"),
     ],
+    "disaster_alerts": [
+        _f("disaster_alerts", "1", -17.0, 168.0, "Earthquake — Vanuatu", 0.6, "Magnitude 6M, Depth 44km", meta={"eventType": "Earthquake", "alertLevel": "Orange"}),
+        _f("disaster_alerts", "2", 15.2, -75.0, "Cyclone — Caribbean", 1.0, meta={"eventType": "Cyclone", "alertLevel": "Red"}),
+        _f("disaster_alerts", "3", 26.8, 88.4, "Flood — South Asia", 0.25, meta={"eventType": "Flood", "alertLevel": "Green"}),
+    ],
     "floods": [
         _f("floods", "1", 23.685, 90.356, "Flooding — Bangladesh"),
         _f("floods", "2", -19.016, 29.155, "Flooding — Zimbabwe"),
@@ -63,6 +68,9 @@ _MOCK: dict[str, list[MapFeature]] = {
     "aircraft": [
         _f("aircraft", "1", 46.143, 7.917, "TVF38EU", meta={"callsign": "TVF38EU"}),
         _f("aircraft", "2", 40.641, -73.778, "UAL42", meta={"callsign": "UAL42"}),
+    ],
+    "iss": [
+        _f("iss", "1", -29.1, 173.4, "ISS — International Space Station", meta={"altitudeKm": 423, "velocityKmh": 27575}),
     ],
 }
 

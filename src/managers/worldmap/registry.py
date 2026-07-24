@@ -199,6 +199,63 @@ def parse_waqi(raw: Any, layer: str) -> list:
     return out
 
 
+_GDACS_TYPES = {"EQ": "Earthquake", "TC": "Cyclone", "FL": "Flood",
+                "WF": "Wildfire", "VO": "Volcano", "DR": "Drought"}
+_GDACS_SEVERITY = {"green": 0.25, "orange": 0.6, "red": 1.0}
+
+
+def parse_gdacs(raw: Any, layer: str) -> list:
+    """GDACS multi-hazard GeoJSON → alert-scored disaster events."""
+    out = []
+    for f in (raw.get("features") if isinstance(raw, dict) else []) or []:
+        coords = (f.get("geometry") or {}).get("coordinates") or []
+        if len(coords) < 2:
+            continue
+        lon, lat = _num(coords[0]), _num(coords[1])
+        if lat is None or lon is None:
+            continue
+        p = f.get("properties") or {}
+        etype = _GDACS_TYPES.get(p.get("eventtype"), p.get("eventtype") or "Event")
+        name = p.get("eventname") or p.get("name") or ""
+        # Prefix the hazard type unless the name already conveys it (GDACS names
+        # like "Earthquake in Vanuatu" already do; cyclone names like "FAUSTO-26"
+        # don't). Fall back to type + country when there's no name at all.
+        if name:
+            title = name if etype.lower() in name.lower() else f"{etype} — {name}"
+        else:
+            title = f"{etype} — {p.get('country')}" if p.get("country") else etype
+        sev = p.get("severitydata") or {}
+        url = p.get("url") or {}
+        report = url.get("report") if isinstance(url, dict) else (url if isinstance(url, str) else None)
+        out.append(MapFeature(
+            id=str(p.get("eventid") or f"gdacs:{lat},{lon}"),
+            layer=layer, lat=lat, lon=lon,
+            title=title,
+            severity=_GDACS_SEVERITY.get(str(p.get("alertlevel", "")).lower()),
+            ts=p.get("fromdate"),
+            summary=sev.get("severitytext") or p.get("description"),
+            meta={"eventType": etype, "alertLevel": p.get("alertlevel"),
+                  "country": p.get("country"), "severity": sev.get("severity")},
+            sources=[{"title": "GDACS", "url": report}] if report else [],
+        ))
+    return out
+
+
+def parse_iss(raw: Any, layer: str) -> list:
+    """wheretheiss.at single-object response → the ISS's live position."""
+    if not isinstance(raw, dict):
+        return []
+    lat, lon = _num(raw.get("latitude")), _num(raw.get("longitude"))
+    if lat is None or lon is None:
+        return []
+    return [MapFeature(
+        id="iss", layer=layer, lat=lat, lon=lon,
+        title="ISS — International Space Station",
+        meta={"altitudeKm": _num(raw.get("altitude")), "velocityKmh": _num(raw.get("velocity"))},
+        sources=[{"title": "wheretheiss.at", "url": "https://wheretheiss.at/"}],
+    )]
+
+
 def parse_acled(raw: Any, layer: str) -> list:
     out = []
     for e in (raw.get("data") if isinstance(raw, dict) else []) or []:
@@ -233,6 +290,8 @@ OPENSKY = "https://opensky-network.org/api/states/all"
 FIRMS = "https://firms.modaps.eosdis.nasa.gov/api/area/csv/{NASA_FIRMS_MAP_KEY}/VIIRS_SNPP_NRT/world/1"
 WAQI = "https://api.waqi.info/map/bounds"
 ACLED = "https://api.acleddata.com/acled/read"
+GDACS = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP"
+ISS = "https://api.wheretheiss.at/v1/satellites/25544"
 
 
 def _eonet(category: str) -> SourceAdapter:
@@ -257,6 +316,8 @@ REGISTRY: list[LayerDef] = [
              [_eonet("severeStorms")]),
     LayerDef("volcanoes", "Volcanoes", "natural", "#c85a48", False,
              [_eonet("volcanoes")]),
+    LayerDef("disaster_alerts", "Disaster alerts (GDACS)", "natural", "#d0563e", True,
+             [SourceAdapter(url=GDACS, parse=parse_gdacs)]),
     # ── Climate & air ────────────────────────────────────────────────────────
     LayerDef("floods", "Floods", "climate", "#5a9bc8", True,
              [_eonet("floods")]),
@@ -277,6 +338,8 @@ REGISTRY: list[LayerDef] = [
     # ── Transport ────────────────────────────────────────────────────────────
     LayerDef("aircraft", "Aircraft (live)", "transport", "#b7c0c4", False,
              [SourceAdapter(url=OPENSKY, parse=parse_opensky)]),
+    LayerDef("iss", "Space station (ISS)", "transport", "#8b9bc4", False,
+             [SourceAdapter(url=ISS, parse=parse_iss)]),
 ]
 
 REGISTRY_BY_KEY: dict[str, LayerDef] = {layer.key: layer for layer in REGISTRY}

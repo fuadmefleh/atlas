@@ -82,3 +82,39 @@ def test_list_and_delete_job(client):
     jid = jobs[0]["id"]
     assert c.delete(f"/api/chatty/s2v-jobs/{jid}", **auth).status_code == 200
     assert c.get("/api/chatty/s2v-jobs", **auth).json() == []
+
+
+def test_create_job_rejects_unsupported_resolution(client):
+    c, auth = client
+    files = {
+        "image": ("ref.png", io.BytesIO(b"imgdata"), "image/png"),
+        "audio": ("clip.wav", io.BytesIO(b"auddata"), "audio/wav"),
+    }
+    data = {"prompt": "wave hello", "resolution": "999p"}
+    r = c.post("/api/chatty/s2v-jobs", files=files, data=data, **auth)
+    assert r.status_code == 400
+
+
+def test_get_s2v_jobs_requires_auth(client):
+    c, _auth = client
+    resp = c.get("/api/chatty/s2v-jobs")
+    assert resp.status_code in (401, 403)
+
+
+def test_delete_job_removes_upload_dir(client):
+    from src.web import config as web_config
+
+    c, auth = client
+    files = {
+        "image": ("r.png", io.BytesIO(b"i"), "image/png"),
+        "audio": ("c.wav", io.BytesIO(b"a"), "audio/wav"),
+    }
+    r = c.post("/api/chatty/s2v-jobs", files=files, data={"prompt": "x", "resolution": "480p"}, **auth)
+    assert r.status_code == 201, r.text
+    jid = r.json()["id"]
+
+    upload_dir = web_config.S2V_JOBS_DIR / "uploads" / jid
+    assert upload_dir.exists()
+
+    assert c.delete(f"/api/chatty/s2v-jobs/{jid}", **auth).status_code == 200
+    assert not upload_dir.exists()

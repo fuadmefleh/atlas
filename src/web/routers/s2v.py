@@ -4,6 +4,7 @@ Mirrors routers/video_production.py but adds file uploads (reference image +
 audio) and saved subjects. Generation runs in the background via
 skills/s2v/s2v_api.py against on-demand ComfyUI on manchubox.
 """
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -25,6 +26,10 @@ def _job_upload_dir(job_id: str) -> Path:
     d = config.S2V_JOBS_DIR / "uploads" / job_id
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _remove_job_uploads(job_id: str) -> None:
+    shutil.rmtree(config.S2V_JOBS_DIR / "uploads" / job_id, ignore_errors=True)
 
 
 @router.get("/s2v-jobs")
@@ -55,6 +60,7 @@ async def create_s2v_job(
     audio_bytes = await audio.read()
     if not audio_bytes:
         _mgr.delete_job(job["id"])
+        _remove_job_uploads(job["id"])
         raise HTTPException(400, "Empty audio file")
     audio_ext = (audio.filename or "clip.wav").rsplit(".", 1)[-1].lower()
     audio_path = upload_dir / f"audio.{audio_ext}"
@@ -66,6 +72,7 @@ async def create_s2v_job(
         image_bytes = await image.read()
         if not image_bytes:
             _mgr.delete_job(job["id"])
+            _remove_job_uploads(job["id"])
             raise HTTPException(400, "Empty image file")
         image_path = upload_dir / f"ref.{ext}"
         image_path.write_bytes(image_bytes)
@@ -73,6 +80,7 @@ async def create_s2v_job(
         subj_path = _mgr.subject_image_path(subject_id)
         if subj_path is None:
             _mgr.delete_job(job["id"])
+            _remove_job_uploads(job["id"])
             raise HTTPException(404, "subject_id not found")
         image_path = subj_path
 
@@ -104,6 +112,7 @@ async def get_s2v_job(job_id: str):
 async def delete_s2v_job(job_id: str):
     if not _mgr.delete_job(job_id):
         raise HTTPException(404, "Job not found")
+    _remove_job_uploads(job_id)
     return {"deleted": True}
 
 

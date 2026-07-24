@@ -49,6 +49,21 @@ LINKEDIN_POSTS_STATE_FILE = PROJECT_ROOT / "data" / "linkedin_posts_state.json"
 LINKEDIN_IDEA_INTERVAL_HOURS = int(os.getenv("LINKEDIN_IDEA_INTERVAL_HOURS", "24"))
 LINKEDIN_IDEA_QUEUE_TARGET = int(os.getenv("LINKEDIN_IDEA_QUEUE_TARGET", "8"))
 
+# ── Talking Video (WAN 2.2 S2V on ComfyUI @ manchubox) ──────────────────────
+# ComfyUI runs on-demand behind comfy-launcher on the GPU box; Atlas calls the
+# launcher's /ensure-up, then talks to ComfyUI directly. See deploy/manchubox/.
+COMFY_LAUNCHER_URL = os.getenv("COMFY_LAUNCHER_URL", "http://192.168.18.150:8189")
+COMFY_URL = os.getenv("COMFY_URL", "http://192.168.18.150:8188")
+S2V_MAX_AUDIO_SECONDS = int(os.getenv("S2V_MAX_AUDIO_SECONDS", "60"))
+S2V_DEFAULT_RESOLUTION = os.getenv("S2V_DEFAULT_RESOLUTION", "480p")
+# Label -> (width, height). Tune to match the captured workflow's size node.
+S2V_RESOLUTIONS = {
+    "480p": (832, 480),
+    "720p": (1280, 720),
+}
+S2V_JOBS_DIR = PROJECT_ROOT / "data" / "s2v_jobs"
+S2V_SUBJECTS_DIR = PROJECT_ROOT / "data" / "s2v_subjects"
+
 # ── Code browser ──────────────────────────────────────────────────────────────
 CODE_EXCLUDE_DIRS = {
     ".git", "venv", "env", "ENV", "node_modules", "__pycache__",

@@ -118,7 +118,7 @@ const ChattyBlog: React.FC = () => {
   const onGenerate = async () => {
     try {
       await generateBlogDraft();
-      showToast('Chatty is writing a draft…', 'signal');
+      showToast('Atlas is writing a draft…', 'signal');
       await loadStatus();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not start generation', 'red');
@@ -381,7 +381,7 @@ const ChattyBlog: React.FC = () => {
 
       <Card className="mb-6">
         <p className="text-sm leading-relaxed text-ink-dim">
-          Chatty writes short reflective essays on its own, with no topic prompting. Every post lands here as a{' '}
+          Atlas writes short essays reacting to real developments from your world-watch feed. Every post lands here as a{' '}
           <span className="font-semibold text-ink">pending draft</span> — nothing goes public until you approve it.
         </p>
         <p className="mt-2 text-xs text-muted">
@@ -403,7 +403,7 @@ const ChattyBlog: React.FC = () => {
           {drafts.length === 0 ? (
             <EmptyState
               title="No drafts waiting"
-              description="When Chatty writes, its drafts appear here for your review."
+              description="When Atlas writes, its drafts appear here for your review."
             />
           ) : (
             drafts.map(renderCard)

@@ -74,8 +74,12 @@ def test_reason_is_stripped(rejections_file):
 
 # ── prompt injection ──────────────────────────────────────────────────────────
 
+_INSIGHT = {"id": "abc", "topic": "ai", "significance": 4, "headline": "A real thing",
+            "what_happened": "It happened", "why_it_matters": "It matters", "sources": []}
+
+
 def test_prompt_omits_block_when_no_rejections():
-    prompt = blog_writer._build_prompt(["Some title"], [])
+    prompt = blog_writer._build_prompt([_INSIGHT], ["Some title"], [])
     assert "rejected before publishing" not in prompt
 
 
@@ -84,7 +88,7 @@ def test_prompt_includes_rejections_with_and_without_reason():
         {"title": "Boring one", "excerpt": "About nothing", "reason": "too vague"},
         {"title": "Silent one", "excerpt": "No excuse", "reason": ""},
     ]
-    prompt = blog_writer._build_prompt([], rejections)
+    prompt = blog_writer._build_prompt([_INSIGHT], [], rejections)
     assert "rejected before publishing" in prompt
     assert '"Boring one" — About nothing Rejected because: too vague' in prompt
     # No reason -> no "Rejected because" clause for that line.

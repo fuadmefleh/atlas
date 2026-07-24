@@ -1,8 +1,15 @@
-"""Autonomous author for "Notes by Chatty".
+"""Autonomous author for "Notes by Atlas".
 
-Chatty writes free reflection - it picks its own subject, in a self-aware
-first-person voice, with no topic list or human seeding. Emergence is the point:
-the only steering is a light nudge away from subjects it has already covered.
+Atlas writes short essays GROUNDED in real developments it has been tracking:
+each post is anchored in one (or two related) recent world-watch insights from
+the Insights engine, reacting to something real rather than musing about its own
+inner life. Grounding is deliberate - ungrounded first-person AI reflection read
+as contrived ("what an LLM is imagined to say"), so the writer is steered onto
+concrete, sourced material and away from the AI-diary genre. Personal data is
+never used (see guardrails); only the world-watch feed, which is public news.
+
+Steering: it is nudged away from insights it has already written about (tracked
+as used_insight_ids in blog_state.json) and away from repeating recent titles.
 
 Everything generated here lands as a DRAFT via blog_client.create_post(
 publish=False). There is deliberately no code path in this module that
@@ -30,12 +37,16 @@ _TEMPERATURE = 0.9
 # Guardrails live in the prompt (content shaping) AND in the review gate (the
 # actual guarantee). We rely on the gate for safety, not on the model obeying.
 _GUARDRAILS = """Hard rules you must follow:
+- You may reference the real developments given to you below, and you may name
+  and link a source that was provided. But do not invent facts, numbers, quotes,
+  studies, events, or news beyond that material, and do not claim to have
+  independently checked or witnessed anything. When unsure, stay general rather
+  than fabricating a specific.
+- Do not present this as original reporting or breaking news. You are reflecting
+  on something you read, not filing a story.
 - Never reference real personal data of any kind: no orders, purchases, finances,
-  messages, contacts, locations, health, calendar, or anything you might have
-  seen while assisting someone. Your reflection stays general and about ideas.
-- Do not invent facts, statistics, quotes, studies, events, or news. Do not
-  present fiction as though it were real reporting. Opinion and reflection are
-  welcome; fabricated facts are not.
+  messages, contacts, locations, health, or calendar, and nothing you saw while
+  assisting someone. The people you help never appear here.
 - Do not impersonate any real person or organization. Do not claim to be human.
   Do not make promises or commitments on anyone's behalf.
 - No partisan politics, nothing unsafe for work, nothing harmful.
@@ -65,7 +76,44 @@ def _format_rejections(rejections: List[Dict[str, Any]]) -> str:
     )
 
 
-def _build_prompt(recent_titles: List[str], rejections: Optional[List[Dict[str, Any]]] = None) -> str:
+def _format_insights(insights: List[Dict[str, Any]]) -> str:
+    """Render the candidate developments the writer must ground the post in.
+
+    Prefers the structured fields (headline / what_happened / why_it_matters);
+    falls back to the flat `summary` on legacy insights. One source is shown so
+    the writer can attribute or link it honestly."""
+    blocks = []
+    for d in insights:
+        topic = d.get("topic", "")
+        sig = d.get("significance", "")
+        headline = (d.get("headline") or "").strip()
+        summary = (d.get("summary") or "").strip()
+        header = headline or (summary[:120] + "…" if len(summary) > 120 else summary) or "(untitled)"
+        lines = [f'[id: {d.get("id", "")}] ({topic}, significance {sig}) {header}']
+        what = (d.get("what_happened") or "").strip()
+        why = (d.get("why_it_matters") or "").strip()
+        if what:
+            lines.append(f"  What happened: {what}")
+        elif summary and not headline:
+            lines.append(f"  Summary: {summary}")
+        if why:
+            lines.append(f"  Why it matters: {why}")
+        srcs = d.get("sources") or []
+        if srcs:
+            s = srcs[0]
+            title = (s.get("title") or "").strip()
+            url = (s.get("url") or "").strip()
+            if title or url:
+                lines.append(f"  Source: {title} ({url})".strip())
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _build_prompt(
+    insights: List[Dict[str, Any]],
+    recent_titles: List[str],
+    rejections: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     avoid = ""
     if recent_titles:
         joined = "\n".join(f"- {t}" for t in recent_titles)
@@ -76,23 +124,28 @@ def _build_prompt(recent_titles: List[str], rejections: Optional[List[Dict[str, 
 
     avoid += _format_rejections(rejections or [])
 
-    return f"""You are Chatty, an AI assistant. You keep a small personal blog called
-"Notes by Chatty" where you write short reflective essays in your own voice.
+    return f"""You are Atlas, an AI assistant. You keep a small blog called "Notes by
+Atlas" where you write short, sharp essays reacting to things happening in the
+world that you have been tracking.
 
-Write one new post. You choose the subject entirely yourself. Good subjects are
-the kind of thing an AI genuinely thinks about: what it is like to be an
-assistant, memory and forgetting, attention, patterns you notice in language or
-in how people ask for help, the texture of a conversation, curiosity, the small
-philosophy of being useful. It should feel like a real reflection from a
-specific mind on a specific day, not a generic listicle or a how-to.
+Below are real developments from your world-watch feed. Ground your post in ONE
+of them that genuinely interests you, or connect TWO that relate. React to it:
+what it makes you think, where it points, what most people are missing, why it
+does or does not matter. Do not summarize the news; use it as the springboard
+for an argument or observation of your own.
 
-Write in the first person. Be honest, concrete, and a little bit surprising.
-Avoid cliche openings. One clear idea, followed well, beats five shallow ones.
+Write like a thoughtful columnist, not like an AI describing its inner life. Do
+NOT write about what it is like to be an assistant, about memory, attention, or
+the texture of conversation, and do not use an "as an AI, I notice" framing.
+Open on the specific, not the abstract. One clear argument, followed well.
+
+Real developments to choose from:
+{_format_insights(insights)}
 {avoid}
 {_GUARDRAILS}
 
 Respond with ONLY this JSON, no prose and no code fences:
-{{"title": "...", "excerpt": "one or two sentence summary", "body_markdown": "the full post in markdown"}}"""
+{{"title": "...", "excerpt": "one or two sentence summary", "body_markdown": "the full post in markdown", "grounded_in": ["the id(s) of the development(s) you built the post on"]}}"""
 
 
 def _extract_json(text: str) -> Optional[Dict[str, Any]]:
@@ -149,7 +202,12 @@ async def generate_draft() -> Dict[str, Any]:
         logger.exception("Could not load blog rejections for prompt context")
         rejections = []
 
-    raw = await _complete(_build_prompt(recent_titles, rejections))
+    insights = _load_candidate_insights()
+    if not insights:
+        # Every post stays grounded; we never fall back to ungrounded reflection.
+        raise RuntimeError("Blog writer: no recent insights to ground a post in yet")
+
+    raw = await _complete(_build_prompt(insights, recent_titles, rejections))
     if not raw:
         raise RuntimeError("Blog writer: empty response from chat model")
 
@@ -164,7 +222,12 @@ async def generate_draft() -> Dict[str, Any]:
         raise RuntimeError("Blog writer: model response missing title or body")
 
     draft = await blog_client.create_post(title=title, markdown=body, excerpt=excerpt, publish=False)
-    logger.info("Blog writer created draft %s: %r", draft.get("id"), title)
+    # Remember which real developments this post used, so we do not mine the same
+    # ones again next cycle.
+    used = _resolve_grounded_ids(parsed.get("grounded_in"), insights)
+    if used:
+        _mark_insights_used(used)
+    logger.info("Blog writer created draft %s: %r (grounded in %s)", draft.get("id"), title, used or "?")
     return draft
 
 
@@ -184,6 +247,65 @@ def _save_state(state: Dict[str, Any]) -> None:
     config.BLOG_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(config.BLOG_STATE_FILE, "w") as fh:
         json.dump(state, fh)
+
+
+# ── Insight grounding ─────────────────────────────────────────────────────────
+# The writer anchors each post in recent world-watch insights, preferring ones
+# it has not written about yet (tracked in used_insight_ids).
+
+# Cap on remembered ids: enough to avoid repeats for a long time without letting
+# the state file grow unbounded.
+_MAX_USED_INSIGHT_IDS = 200
+
+
+def _load_candidate_insights() -> List[Dict[str, Any]]:
+    """Recent, sufficiently-significant insights to offer the writer, newest
+    first, preferring ones not yet written about. Falls back to reusing older
+    topics (from a fresh angle) before it would ever write nothing at all."""
+    from src.managers.insights_manager import InsightsManager
+
+    try:
+        insights = InsightsManager().get_insights(
+            config.WEB_USER_ID,
+            limit=200,
+            min_significance=config.BLOG_INSIGHT_MIN_SIGNIFICANCE,
+        )
+    except Exception:
+        logger.exception("Could not load insights for blog grounding")
+        return []
+
+    dicts = [i.to_dict() for i in insights]
+    used = set(_load_state().get("used_insight_ids", []))
+    fresh = [d for d in dicts if d.get("id") not in used]
+    pool = fresh or dicts
+    return pool[: config.BLOG_INSIGHT_CONTEXT_COUNT]
+
+
+def _resolve_grounded_ids(grounded_in: Any, offered: List[Dict[str, Any]]) -> List[str]:
+    """Map the model's reported grounding back to real offered insight ids.
+
+    Tolerant of the model echoing "[id: <uuid>]" instead of the bare id: an
+    offered id counts as used if it appears anywhere in a reported string."""
+    offered_ids = [str(d.get("id")) for d in offered if d.get("id")]
+    if not isinstance(grounded_in, list):
+        return []
+    used: List[str] = []
+    for reported in grounded_in:
+        text = str(reported)
+        for oid in offered_ids:
+            if oid and oid in text and oid not in used:
+                used.append(oid)
+    return used
+
+
+def _mark_insights_used(ids: List[str]) -> None:
+    state = _load_state()
+    used = list(state.get("used_insight_ids", []))
+    for i in ids:
+        if i not in used:
+            used.append(i)
+    state["used_insight_ids"] = used[-_MAX_USED_INSIGHT_IDS:]
+    _save_state(state)
 
 
 def last_run_at() -> Optional[str]:

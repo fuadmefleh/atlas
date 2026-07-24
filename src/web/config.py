@@ -32,6 +32,11 @@ BLOG_STATE_FILE = PROJECT_ROOT / "data" / "blog_state.json"
 BLOG_REJECTIONS_FILE = PROJECT_ROOT / "data" / "blog_rejections.json"
 # How many recent rejections get injected into the generation prompt.
 BLOG_REJECTION_CONTEXT_COUNT = int(os.getenv("BLOG_REJECTION_CONTEXT_COUNT", "10"))
+# Grounding: posts are anchored in recent world-watch insights (the Insights
+# page), not free AI-introspection. Only insights at/above this significance are
+# eligible, and at most this many recent ones are offered to the writer.
+BLOG_INSIGHT_MIN_SIGNIFICANCE = int(os.getenv("BLOG_INSIGHT_MIN_SIGNIFICANCE", "3"))
+BLOG_INSIGHT_CONTEXT_COUNT = int(os.getenv("BLOG_INSIGHT_CONTEXT_COUNT", "12"))
 
 # ── LinkedIn post writer ("Posts by Atlas") ─────────────────────────────────
 # A copy-paste-only assistant: Atlas learns the user's voice from pasted example

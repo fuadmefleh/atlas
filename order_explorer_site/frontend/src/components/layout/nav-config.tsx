@@ -126,6 +126,7 @@ export const NAV_GROUPS: NavGroup[] = [
         caption: 'Media',
         entries: [
           { to: '/video-production', label: 'Video Production' },
+          { to: '/s2v', label: 'Talking Video' },
           { to: '/webcams', label: 'Webcams' },
           { to: '/png-stamp', label: 'PNG Owner Stamp' },
         ],

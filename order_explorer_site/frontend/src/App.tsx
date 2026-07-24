@@ -36,6 +36,7 @@ import WikiReorganize from './pages/WikiReorganize';
 import Requests from './pages/Requests';
 import Suggestions from './pages/Suggestions';
 import VideoProduction from './pages/VideoProduction';
+import S2V from './pages/S2V';
 import Webcams from './pages/Webcams';
 import WebcamWatch from './pages/WebcamWatch';
 import SystemStatus from './pages/SystemStatus';
@@ -101,6 +102,7 @@ function RoutedApp() {
           <Route path="/requests" element={<Requests />} />
           <Route path="/suggestions" element={<Suggestions />} />
           <Route path="/video-production" element={<VideoProduction />} />
+          <Route path="/s2v" element={<S2V />} />
           <Route path="/webcams" element={<Webcams />} />
           <Route path="/webcams/watch/:id" element={<WebcamWatch />} />
           <Route path="/system" element={<SystemStatus />} />

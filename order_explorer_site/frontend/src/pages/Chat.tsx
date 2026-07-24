@@ -920,7 +920,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = React.memo(function MessageB
               {msg.content ? (
                 <MarkdownContent content={msg.content} streaming={!!msg.streaming} />
               ) : (
-                msg.streaming && <BlinkingCursor />
+                msg.streaming && <ThinkingIndicator />
               )}
               {msg.streaming && msg.content && <BlinkingCursor />}
             </>
@@ -965,6 +965,21 @@ const MessageBubble: React.FC<MessageBubbleProps> = React.memo(function MessageB
 
 const BlinkingCursor: React.FC = () => (
   <span className="ml-0.5 inline-block h-[1em] w-0.5 animate-pulse bg-signal align-text-bottom" />
+);
+
+// Shown in the assistant bubble between "message sent" and the first streamed
+// chunk (model loading / thinking) — replaces a bare blinking cursor, which
+// read as an empty, stalled bubble. Three staggered bouncing dots + label so
+// there's an unmistakable "working on it" signal.
+const ThinkingIndicator: React.FC = () => (
+  <span className="inline-flex items-center gap-2 text-muted" role="status" aria-live="polite">
+    <span className="inline-flex gap-1" aria-hidden="true">
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-signal [animation-delay:-0.3s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-signal [animation-delay:-0.15s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-signal" />
+    </span>
+    <span className="text-xs">Thinking…</span>
+  </span>
 );
 
 export default Chat;

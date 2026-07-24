@@ -176,6 +176,12 @@ async def ensure_comfy_up() -> None:
     async with aiohttp.ClientSession() as session:
         async with session.post(
             f"{config.COMFY_LAUNCHER_URL}/ensure-up",
+            # Claim the whole GPU (pauses the ~26 GB llama-server). The WAN 2.2
+            # S2V 14B model + audio encoder + VAE do not fit in the ~10 GB left
+            # when llama is resident and ComfyUI reserves 12 GB — ComfyUI then
+            # offloads the audio encoder to CPU, which crashes AudioEncoderEncode
+            # with a cuda-input/cpu-weight device mismatch.
+            json={"exclusive_gpu": True},
             # Must exceed the launcher's own READY_TIMEOUT (300 s) so we don't
             # abort while it is still legitimately booting ComfyUI.
             timeout=aiohttp.ClientTimeout(total=360),
@@ -229,6 +235,21 @@ async def _submit(session: aiohttp.ClientSession, workflow: dict) -> str:
     return prompt_id
 
 
+def _workflow_error_detail(status: dict) -> str:
+    """Pull ComfyUI's real node-level error out of a history status entry.
+
+    ComfyUI records the failure in status["messages"] as ("execution_error",
+    {...}) tuples. Surfacing the node type + exception (rather than a generic
+    "workflow error") is what turns an opaque failure into a diagnosable one.
+    """
+    for kind, data in status.get("messages", []):
+        if kind == "execution_error" and isinstance(data, dict):
+            node = data.get("node_type", "?")
+            exc = (data.get("exception_message") or "").strip()
+            return f"ComfyUI workflow error in {node}: {exc}"
+    return "ComfyUI reported a workflow error"
+
+
 async def _poll(session: aiohttp.ClientSession, prompt_id: str) -> dict:
     """Poll /history until an output video appears; return its file descriptor."""
     for _ in range(_POLL_MAX_ATTEMPTS):
@@ -239,7 +260,7 @@ async def _poll(session: aiohttp.ClientSession, prompt_id: str) -> dict:
         if entry:
             status = entry.get("status", {})
             if status.get("status_str") == "error":
-                raise RuntimeError("ComfyUI reported a workflow error")
+                raise RuntimeError(_workflow_error_detail(status))
             for node_out in entry.get("outputs", {}).values():
                 files = node_out.get("gifs") or node_out.get("videos") or node_out.get("images")
                 if files:

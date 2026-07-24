@@ -139,6 +139,13 @@ const WorldMap: React.FC = () => {
     mapRef.current = map;
     overlayRef.current = overlay;
 
+    // The flex layout often resolves the container's real height *after*
+    // MapLibre initializes, leaving it stuck at its 300px fallback canvas.
+    // A ResizeObserver keeps the map filling whatever size the container
+    // settles to (it also fires once on observe, fixing the initial size).
+    const resizeObserver = new ResizeObserver(() => map.resize());
+    resizeObserver.observe(mapContainer.current);
+
     // Persist viewport to the URL (shareable / reload-safe).
     const persist = () => {
       const c = map.getCenter();
@@ -158,6 +165,7 @@ const WorldMap: React.FC = () => {
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
     return () => {
+      resizeObserver.disconnect();
       observer.disconnect();
       map.remove();
       mapRef.current = null;
@@ -262,7 +270,10 @@ const WorldMap: React.FC = () => {
 
         {/* Map */}
         <div className="relative min-w-0 flex-1 overflow-hidden rounded-xl border border-line">
-          <div ref={mapContainer} className="absolute inset-0" />
+          {/* h-full w-full (not absolute inset-0): maplibre-gl's own
+              .maplibregl-map class forces position:relative, which would cancel
+              an `absolute inset-0` and collapse the container to 0 height. */}
+          <div ref={mapContainer} className="h-full w-full" />
           {loading && (
             <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-surface/90 px-2.5 py-1 text-[11px] text-muted">
               Loading…

@@ -41,3 +41,20 @@ def test_delete_job(mgr):
     assert mgr.delete_job(job["id"]) is True
     assert mgr.get_job(job["id"]) is None
     assert mgr.delete_job("nope") is False
+
+
+def test_create_and_list_subject(mgr):
+    subj = mgr.create_subject(name="Alice", image_bytes=b"\x89PNG_fake", ext="png")
+    assert subj["name"] == "Alice"
+    assert subj["image_filename"].endswith(".png")
+    assert [s["id"] for s in mgr.list_subjects()] == [subj["id"]]
+
+
+def test_subject_image_path_and_delete(mgr):
+    subj = mgr.create_subject(name="Bob", image_bytes=b"data", ext="jpg")
+    p = mgr.subject_image_path(subj["id"])
+    assert p.exists() and p.read_bytes() == b"data"
+    assert mgr.delete_subject(subj["id"]) is True
+    assert mgr.get_subject(subj["id"]) is None
+    assert not p.exists()
+    assert mgr.subject_image_path("missing") is None

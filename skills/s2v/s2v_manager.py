@@ -89,3 +89,74 @@ def delete_job(job_id: str) -> bool:
 
 def list_jobs(limit: int = 50) -> List[dict]:
     return _load_jobs()[:limit]
+
+
+def _subjects_file() -> Path:
+    return config.S2V_SUBJECTS_DIR / "subjects.json"
+
+
+def _load_subjects() -> List[dict]:
+    config.S2V_SUBJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    f = _subjects_file()
+    if not f.exists():
+        return []
+    try:
+        with open(f) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, list) else []
+    except (json.JSONDecodeError, OSError):
+        return []
+
+
+def _save_subjects(subjects: List[dict]) -> None:
+    config.S2V_SUBJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    with locked(_subjects_file()):
+        with open(_subjects_file(), "w") as fh:
+            json.dump(subjects, fh, indent=2, default=str)
+
+
+def create_subject(*, name: str, image_bytes: bytes, ext: str) -> dict:
+    config.S2V_SUBJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    subject_id = uuid.uuid4().hex[:12]
+    filename = f"{subject_id}.{ext}"
+    (config.S2V_SUBJECTS_DIR / filename).write_bytes(image_bytes)
+    subject = {
+        "id": subject_id,
+        "name": name,
+        "image_filename": filename,
+        "created_at": datetime.now().isoformat(),
+    }
+    subjects = _load_subjects()
+    subjects.insert(0, subject)
+    _save_subjects(subjects)
+    return dict(subject)
+
+
+def list_subjects() -> List[dict]:
+    return _load_subjects()
+
+
+def get_subject(subject_id: str) -> Optional[dict]:
+    for s in _load_subjects():
+        if s["id"] == subject_id:
+            return dict(s)
+    return None
+
+
+def subject_image_path(subject_id: str) -> Optional[Path]:
+    s = get_subject(subject_id)
+    if not s:
+        return None
+    return config.S2V_SUBJECTS_DIR / s["image_filename"]
+
+
+def delete_subject(subject_id: str) -> bool:
+    subjects = _load_subjects()
+    target = next((s for s in subjects if s["id"] == subject_id), None)
+    if target is None:
+        return False
+    img = config.S2V_SUBJECTS_DIR / target["image_filename"]
+    if img.exists():
+        img.unlink()
+    _save_subjects([s for s in subjects if s["id"] != subject_id])
+    return True

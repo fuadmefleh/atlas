@@ -9,7 +9,7 @@
    Tailwind utility instantly via var() indirection — see the @theme block. */
 :root {
   --bg: #f5f6f4;
-  --surface: var(--surface);
+  --surface: #ffffff;
   --surface-dim: #eceeea;
   --ink: #12181b;
   --ink-dim: #4a5459;

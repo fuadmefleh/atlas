@@ -43,10 +43,22 @@ const initialView = () => {
   return { center: [10, 25] as [number, number], zoom: 1.4 };
 };
 
+/** Great-circle distance in km between two [lat, lon] points. */
+const distanceKm = (a: [number, number], b: [number, number]): number => {
+  const R = 6371, toR = (d: number) => (d * Math.PI) / 180;
+  const dLat = toR(b[0] - a[0]), dLon = toR(b[1] - a[1]);
+  const s = Math.sin(dLat / 2) ** 2 +
+    Math.cos(toR(a[0])) * Math.cos(toR(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(s));
+};
+
+const NEARBY_KM = 800;
+
 const WorldMap: React.FC = () => {
   const mapContainer = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const overlayRef = useRef<MapboxOverlay | null>(null);
+  const userMarkerRef = useRef<maplibregl.Marker | null>(null);
 
   const [layers, setLayers] = useState<WorldLayerDef[]>([]);
   const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
@@ -58,6 +70,8 @@ const WorldMap: React.FC = () => {
   const [error, setError] = useState('');
   const [paused, setPaused] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [userLoc, setUserLoc] = useState<{ lat: number; lon: number } | null>(null);
+  const [locating, setLocating] = useState(false);
 
   const colorByLayer = useMemo(() => {
     const m: Record<string, [number, number, number]> = {};
@@ -168,6 +182,8 @@ const WorldMap: React.FC = () => {
     return () => {
       resizeObserver.disconnect();
       observer.disconnect();
+      userMarkerRef.current?.remove();
+      userMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
       overlayRef.current = null;
@@ -264,6 +280,50 @@ const WorldMap: React.FC = () => {
     });
   }, []);
 
+  // ── "Near me": geolocate, fly there, ensure news is on ──────────────────────
+  const handleLocate = useCallback(() => {
+    if (!navigator.geolocation) { setError('Geolocation is not available in this browser.'); return; }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        const { latitude, longitude } = pos.coords;
+        setUserLoc({ lat: latitude, lon: longitude });
+        setActiveKeys((prev) => new Set(prev).add('news')); // make sure local news is visible
+        mapRef.current?.flyTo({ center: [longitude, latitude], zoom: 5, duration: 1500 });
+      },
+      () => { setLocating(false); setError('Could not get your location (permission denied?).'); },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+    );
+  }, []);
+
+  // Place/update a "you are here" marker with a count of nearby headlines.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !userLoc) return;
+    const nearby = features.filter(
+      (f) => f.layer === 'news' && distanceKm([userLoc.lat, userLoc.lon], [f.lat, f.lon]) <= NEARBY_KM,
+    ).length;
+
+    if (!userMarkerRef.current) {
+      const el = document.createElement('div');
+      el.style.cssText =
+        'width:16px;height:16px;border-radius:50%;background:var(--signal);' +
+        'border:3px solid #fff;box-shadow:0 0 0 2px color-mix(in srgb, var(--signal) 45%, transparent);cursor:pointer';
+      userMarkerRef.current = new maplibregl.Marker({ element: el })
+        .setLngLat([userLoc.lon, userLoc.lat])
+        .setPopup(new maplibregl.Popup({ offset: 16, closeButton: false }))
+        .addTo(map);
+    } else {
+      userMarkerRef.current.setLngLat([userLoc.lon, userLoc.lat]);
+    }
+    userMarkerRef.current.getPopup()?.setHTML(
+      `<div style="font:600 12px var(--font-body,sans-serif);color:#12181b">You are here` +
+      `<div style="font-weight:400;color:#4a5459">${nearby} headline${nearby === 1 ? '' : 's'} within ${NEARBY_KM} km</div></div>`,
+    );
+    if (!userMarkerRef.current.getPopup()?.isOpen()) userMarkerRef.current.togglePopup();
+  }, [userLoc, features]);
+
   const shownCount = features.filter((f) => activeKeys.has(f.layer)).length;
 
   return (
@@ -279,6 +339,14 @@ const WorldMap: React.FC = () => {
                 {shownCount} feats · {lastUpdated.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
               </span>
             )}
+            <button
+              onClick={handleLocate}
+              disabled={locating}
+              className="rounded-md border border-line bg-transparent px-3 py-1.5 text-xs font-semibold text-signal hover:bg-signal-dim disabled:opacity-50"
+              title="Center on your location and show nearby news"
+            >
+              {locating ? 'Locating…' : '📍 Near me'}
+            </button>
             <button
               onClick={() => setPaused((p) => !p)}
               className="rounded-md border border-line bg-transparent px-2.5 py-1.5"

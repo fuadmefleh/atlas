@@ -1,6 +1,6 @@
 # Easy self-hosting on DigitalOcean
 
-**Status:** approved, not yet implemented
+**Status:** Phase 1 implemented (commit 1b84128); Phases 2-4 not yet started
 **Date:** 2026-07-21
 
 ## Goal

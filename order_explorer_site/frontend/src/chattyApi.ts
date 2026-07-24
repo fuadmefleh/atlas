@@ -1679,7 +1679,7 @@ export const deleteLinkedInDraft = async (id: string): Promise<void> => {
 };
 
 // ── World Map (self-hosted worldmonitor proxy) ──────────────────────────────
-export type WorldLayerGroup = 'conflict' | 'natural' | 'climate' | 'transport';
+export type WorldLayerGroup = 'news' | 'conflict' | 'natural' | 'climate' | 'transport';
 
 export interface WorldLayerDef {
   key: string;

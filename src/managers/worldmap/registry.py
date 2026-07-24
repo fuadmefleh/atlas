@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from src.core.logging_config import get_api_logger
+from .geocode import geolocate, jitter
 from .model import (
     MapFeature,
     _num,
@@ -244,6 +245,36 @@ def parse_gdacs(raw: Any, layer: str) -> list:
     return out
 
 
+def parse_noozra(raw: Any, layer: str) -> list:
+    """Noozra headlines → points, geolocated from the headline text (+ description).
+
+    Headlines with no recognizable place are dropped. Overlapping headlines about
+    the same place are fanned out with a small deterministic jitter.
+    """
+    arts = raw.get("articles") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    out = []
+    for a in arts or []:
+        if not isinstance(a, dict):
+            continue
+        headline = a.get("headline") or a.get("title") or ""
+        desc = a.get("description") or ""
+        loc = geolocate(headline) or geolocate(desc)
+        if not loc:
+            continue
+        lat, lon, place = loc
+        art_id = str(a.get("id") or f"{headline[:24]}")
+        out.append(MapFeature(
+            id=f"news:{art_id}", layer=layer,
+            lat=lat + jitter(art_id + "a"), lon=lon + jitter(art_id + "b"),
+            title=headline,
+            ts=a.get("published_at"),
+            summary=desc or None,
+            meta={"source": a.get("source"), "category": a.get("category"), "place": place},
+            sources=[{"title": a.get("source") or "Read", "url": a["url"]}] if a.get("url") else [],
+        ))
+    return out
+
+
 def make_openuv_parser(city: str, lat: float, lon: float) -> Parser:
     """OpenUV returns UV for one point (no coords in the body), so each city gets
     a parser closure that stamps the response onto that city's location."""
@@ -343,6 +374,7 @@ GDACS = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP"
 ISS = "https://api.wheretheiss.at/v1/satellites/25544"
 LAUNCHES = "https://ll.thespacedevs.com/2.2.0/launch/upcoming/"
 OPENUV = "https://api.openuv.io/api/v1/uv"
+NOOZRA = "https://noozra.com/api/articles"
 
 # OpenUV is a point-query API with a tight free quota (~50 req/day), so the UV
 # layer samples a spread of major cities rather than a grid. Long cache + off by
@@ -372,6 +404,11 @@ def _eonet(category: str) -> SourceAdapter:
 # ── the registry ─────────────────────────────────────────────────────────────
 
 REGISTRY: list[LayerDef] = [
+    # ── News ─────────────────────────────────────────────────────────────────
+    LayerDef("news", "World news", "news", "#8a6fbf", True,
+             [SourceAdapter(url=NOOZRA, parse=parse_noozra,
+                            params={"category": "world", "limit": 100})],
+             cache_ttl=1800),  # Noozra: 100 req/day/IP → cache 30 min
     # ── Natural & seismic ────────────────────────────────────────────────────
     LayerDef("earthquakes", "Earthquakes", "natural", "#e2a455", True,
              [SourceAdapter(url=USGS_QUAKE, parse=parse_usgs)]),
@@ -419,4 +456,4 @@ REGISTRY: list[LayerDef] = [
 
 REGISTRY_BY_KEY: dict[str, LayerDef] = {layer.key: layer for layer in REGISTRY}
 
-GROUPS = ("conflict", "natural", "climate", "transport")
+GROUPS = ("news", "conflict", "natural", "climate", "transport")

@@ -22,6 +22,11 @@ def _f(layer, id_, lat, lon, title, severity=None, summary=None, meta=None):
 
 
 _MOCK: dict[str, list[MapFeature]] = {
+    "news": [
+        _f("news", "1", 50.45, 30.5, "Diplomatic talks resume in Kyiv", meta={"source": "Sample", "category": "world", "place": "kyiv"}),
+        _f("news", "2", 39.9, 116.4, "China outlines new trade policy", meta={"source": "Sample", "category": "world", "place": "china"}),
+        _f("news", "3", 38.9, -77.0, "US Senate debates budget bill", meta={"source": "Sample", "category": "world", "place": "united states"}),
+    ],
     "earthquakes": [
         _f("earthquakes", "1", 38.322, 142.369, "M6.4 — off the coast of Japan", 0.64, meta={"magnitude": 6.4}),
         _f("earthquakes", "2", -33.447, -70.673, "M5.1 — central Chile", 0.51, meta={"magnitude": 5.1}),

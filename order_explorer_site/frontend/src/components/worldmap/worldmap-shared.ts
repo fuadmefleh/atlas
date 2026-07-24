@@ -1,8 +1,9 @@
 import type { WorldLayerGroup } from '../../chattyApi';
 
-export const GROUP_ORDER: WorldLayerGroup[] = ['conflict', 'natural', 'climate', 'transport'];
+export const GROUP_ORDER: WorldLayerGroup[] = ['news', 'conflict', 'natural', 'climate', 'transport'];
 
 export const GROUP_LABELS: Record<WorldLayerGroup, string> = {
+  news: 'News',
   conflict: 'Conflict & military',
   natural: 'Natural & seismic',
   climate: 'Climate & air',

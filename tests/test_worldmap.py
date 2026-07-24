@@ -17,11 +17,13 @@ import chatty_web_server as server
 from src.managers.worldmap import REGISTRY, REGISTRY_BY_KEY, WorldMapClient
 from src.managers.worldmap.client import _subst
 from src.managers.worldmap.model import ms_to_iso, polygon_centroid
+from src.managers.worldmap.geocode import geolocate, jitter
 from src.managers.worldmap.radar import build_radar
 from src.managers.worldmap.registry import (
     GROUPS,
     make_openuv_parser,
     parse_acled,
+    parse_noozra,
     parse_eonet,
     parse_firms,
     parse_gdacs,
@@ -253,6 +255,56 @@ def test_parse_acled_uses_fatalities_for_severity():
 def test_subst_fills_env(monkeypatch):
     monkeypatch.setenv("WAQI_TOKEN", "secret123")
     assert _subst("https://api/?token={WAQI_TOKEN}") == "https://api/?token=secret123"
+
+
+# ── news geolocation ─────────────────────────────────────────────────────────
+
+def test_geolocate_matches_country():
+    r = geolocate("China outlines new five-year trade policy")
+    assert r is not None and r[2] == "china"
+    assert r[0] == pytest.approx(39.9) and r[1] == pytest.approx(116.4)
+
+
+def test_geolocate_prefers_leftmost_multiword():
+    # "South Korea" (multi-word) should win over a later bare country
+    r = geolocate("South Korea and Japan hold summit")
+    assert r[2] == "south korea"
+
+
+def test_geolocate_demonym():
+    r = geolocate("Ukrainian forces advance near the border")
+    assert r[2] == "ukrainian"
+    assert r[0] == pytest.approx(50.45)  # resolves to Ukraine's coords
+
+
+def test_geolocate_none_when_no_place():
+    assert geolocate("Local judge demands answers in court case") is None
+    assert geolocate("") is None
+
+
+def test_jitter_is_deterministic_and_bounded():
+    assert jitter("abc") == jitter("abc")
+    assert abs(jitter("xyz")) <= 0.4
+
+
+def test_parse_noozra_geolocates_and_drops_unplaceable():
+    raw = {"articles": [
+        {"id": "1", "headline": "France announces new EU proposal", "url": "http://x/1",
+         "source": "AFP", "category": "world", "published_at": "2026-07-24T10:00:00Z"},
+        {"id": "2", "headline": "Local council approves parking rules", "source": "Local", "category": "world"},
+    ]}
+    feats = parse_noozra(raw, "news")
+    assert len(feats) == 1  # the placeless one is dropped
+    f = feats[0]
+    assert f.title == "France announces new EU proposal"
+    assert f.meta["place"] == "france"
+    assert abs(f.lat - 48.9) <= 0.4 and abs(f.lon - 2.3) <= 0.4  # France + jitter
+    assert f.sources[0]["url"] == "http://x/1"
+
+
+def test_news_group_registered():
+    assert "news" in GROUPS
+    assert REGISTRY_BY_KEY["news"].group == "news"
 
 
 # ── registry integrity ───────────────────────────────────────────────────────

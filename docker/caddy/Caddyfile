@@ -1,0 +1,16 @@
+# Caddy fronts the nginx container with automatic HTTPS (Let's Encrypt).
+# Only used via the `tls` compose profile, when a domain is configured.
+#
+# Caddy handles certificate issuance and renewal itself, and reverse_proxy
+# transparently upgrades the chat WebSocket - so nginx's routing config
+# (docker/nginx/default.conf) stays the single source of truth for request
+# routing and is not duplicated here.
+{
+	# ACME account email (optional but recommended for expiry notices).
+	# Set ACME_EMAIL in .env; harmless if blank.
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	reverse_proxy nginx:80
+}

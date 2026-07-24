@@ -17,6 +17,7 @@ import chatty_web_server as server
 from src.managers.worldmap import REGISTRY, REGISTRY_BY_KEY, WorldMapClient
 from src.managers.worldmap.client import _subst
 from src.managers.worldmap.model import ms_to_iso, polygon_centroid
+from src.managers.worldmap.gdelt import _title_from_url, parse_gdelt
 from src.managers.worldmap.geocode import geolocate, jitter
 from src.managers.worldmap.radar import build_radar
 from src.managers.worldmap.registry import (
@@ -255,6 +256,49 @@ def test_parse_acled_uses_fatalities_for_severity():
 def test_subst_fills_env(monkeypatch):
     monkeypatch.setenv("WAQI_TOKEN", "secret123")
     assert _subst("https://api/?token={WAQI_TOKEN}") == "https://api/?token=secret123"
+
+
+# ── GDELT raw events ─────────────────────────────────────────────────────────
+
+def _gdelt_row(gid="1", quad="4", gold="-6.0", mentions="12", tone="-3.1",
+               lat="50.45", lon="30.52", geoname="Kyiv, Ukraine", a1="RUSSIA",
+               url="https://ex.com/news/troops-clash-near-border-city"):
+    r = [""] * 61
+    r[0] = gid; r[6] = a1; r[26] = "190"; r[29] = quad; r[30] = gold
+    r[31] = mentions; r[34] = tone; r[52] = geoname; r[56] = lat; r[57] = lon; r[60] = url
+    return r
+
+
+def test_parse_gdelt_keeps_conflict_with_geo():
+    feats = parse_gdelt([_gdelt_row()], "gdelt_conflict")
+    assert len(feats) == 1
+    f = feats[0]
+    assert f.lat == 50.45 and f.lon == 30.52
+    assert f.severity == pytest.approx(0.6)  # -(-6)/10
+    assert f.meta["mentions"] == 12 and f.meta["quadClass"] == 4
+    assert f.sources[0]["url"].startswith("https://ex.com")
+    assert "Troops Clash Near Border City" in f.title or f.title.startswith("Troops clash")
+
+
+def test_parse_gdelt_drops_non_conflict_and_missing_geo():
+    rows = [
+        _gdelt_row(gid="a", quad="1"),          # cooperation → dropped
+        _gdelt_row(gid="b", lat="", lon=""),    # no geo → dropped
+        _gdelt_row(gid="c", quad="3"),          # verbal conflict → kept
+    ]
+    feats = parse_gdelt(rows, "gdelt_conflict")
+    assert [f.id for f in feats] == ["gdelt:c"]
+
+
+def test_parse_gdelt_sorts_by_mentions():
+    rows = [_gdelt_row(gid="low", mentions="2"), _gdelt_row(gid="high", mentions="40")]
+    feats = parse_gdelt(rows, "gdelt_conflict")
+    assert feats[0].id == "gdelt:high"
+
+
+def test_title_from_url_slug():
+    assert _title_from_url("https://site.com/world/russia-launches-major-offensive.html") == "Russia launches major offensive"
+    assert _title_from_url("https://site.com/12345") is None  # too short / numeric
 
 
 # ── news geolocation ─────────────────────────────────────────────────────────

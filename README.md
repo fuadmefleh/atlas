@@ -92,24 +92,41 @@ Full breakdown: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 For a self-contained deployment (bot + web dashboard + order-explorer API/UI
 behind one reverse proxy, no manual pm2/nginx/system-package setup), use
-Docker Compose instead:
+Docker Compose.
+
+**Deploying on a cloud VM (DigitalOcean etc.)?** The one-command wizard
+generates your secrets, sets up HTTPS, and brings the stack up — see
+[docs/DEPLOY.md](docs/DEPLOY.md):
+
+```bash
+sudo ./scripts/bootstrap.sh
+```
+
+Or configure it by hand:
 
 ```bash
 cp .env.example .env
-# edit .env with your own API keys / tokens
+# edit .env: set CHATTY_WEB_API_KEY (required), your LLM key, and optionally
+# TELEGRAM_BOT_TOKEN + ALLOWED_PHONE_NUMBER
 docker compose up -d --build
 open http://localhost/
 ```
 
+By default the front door binds to `127.0.0.1` (not public) and the dashboard
+refuses to start without `CHATTY_WEB_API_KEY`. For public HTTPS access, set
+`DOMAIN` and run with `--profile tls`, or just use the bootstrap wizard above.
+
 This brings up six containers: `chatty-bot`, `chatty-web-server`,
 `order-explorer-backend`, `order-explorer-frontend`, an `nginx` reverse proxy
-(fronting all three web services on port 80), and a small `restarter`
-sidecar (see below). Two more are opt-in via
+(fronting all three web services, bound to `127.0.0.1` by default), and a small
+`restarter` sidecar (see below). More services are opt-in via
 [Compose profiles](https://docs.docker.com/compose/profiles/):
 
 ```bash
-docker compose --profile searxng up -d   # self-hosted web search
-docker compose --profile whisperx up -d  # local speaker-diarizing STT (see docker/whisperx/ - scaffold, not finished)
+docker compose --profile searxng up -d    # self-hosted web search
+docker compose --profile whatsapp up -d   # WhatsApp bridge (whatsapp-bridge/README.md)
+docker compose --profile tls up -d        # HTTPS via Caddy (needs DOMAIN in .env)
+docker compose --profile whisperx up -d   # local speaker-diarizing STT (docker/whisperx/ - scaffold)
 ```
 
 A few things worth knowing about this setup:

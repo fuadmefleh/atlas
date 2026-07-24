@@ -1,6 +1,6 @@
 # Easy self-hosting on DigitalOcean
 
-**Status:** Phase 1 implemented (commit 1b84128); Phases 2-4 not yet started
+**Status:** All phases implemented (Phase 1: commit 1b84128; Phases 2-4: this branch)
 **Date:** 2026-07-21
 
 ## Goal

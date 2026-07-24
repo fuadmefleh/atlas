@@ -33,6 +33,11 @@ const {
 } = require('./db');
 
 const PORT = process.env.WHATSAPP_BRIDGE_PORT || 8017;
+// Bind host: 127.0.0.1 by default (bare-metal - keep the message-reading API off
+// the network), but the container sets 0.0.0.0 so the Python backend can reach it
+// over the internal Docker network. The API is gated by WHATSAPP_BRIDGE_SECRET
+// either way, and the container is never published to the host.
+const HOST = process.env.WHATSAPP_BRIDGE_HOST || '127.0.0.1';
 const SECRET = process.env.WHATSAPP_BRIDGE_SECRET;
 const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || path.join(__dirname, '..', 'data', 'whatsapp_auth');
 const DB_PATH = process.env.WHATSAPP_DB_PATH || path.join(__dirname, '..', 'data', 'whatsapp_messages.db');
@@ -277,8 +282,8 @@ app.post('/send', async (req, res) => {
   }
 });
 
-app.listen(PORT, '127.0.0.1', () => {
-  logger.info(`whatsapp-bridge listening on 127.0.0.1:${PORT}`);
+app.listen(PORT, HOST, () => {
+  logger.info(`whatsapp-bridge listening on ${HOST}:${PORT}`);
 });
 
 startSock().catch((e) => {

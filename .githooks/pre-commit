@@ -35,15 +35,28 @@ MAIN_REPO_ROOT="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.
 VENV_PYTHON="$MAIN_REPO_ROOT/venv/bin/python"
 RUFF="$MAIN_REPO_ROOT/venv/bin/ruff"
 DETECT_SECRETS_HOOK="$MAIN_REPO_ROOT/venv/bin/detect-secrets-hook"
+SHELLCHECK="$MAIN_REPO_ROOT/venv/bin/shellcheck"
 NODE_BIN="$HOME/.nvm/versions/node/v22.12.0/bin"
 
 cd "$REPO_ROOT" || exit 1
 
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM)
 STAGED_PY=$(echo "$STAGED_FILES" | grep -E '\.py$' || true)
+STAGED_SH=$(echo "$STAGED_FILES" | grep -E '\.sh$' || true)
 STAGED_FRONTEND=$(echo "$STAGED_FILES" | grep -E '^order_explorer_site/frontend/.*\.(ts|tsx)$' || true)
 
 FAILED=0
+
+if [ -n "$STAGED_SH" ] && [ -x "$SHELLCHECK" ]; then
+    echo "-- shellcheck (staged shell scripts) --"
+    # --severity=error: block real bugs, not style nits (pre-existing scripts
+    # carry harmless info/warning findings).
+    # shellcheck disable=SC2086
+    if ! "$SHELLCHECK" --severity=error $STAGED_SH; then
+        echo "FAILED: shellcheck found an error-level issue above."
+        FAILED=1
+    fi
+fi
 
 if [ -n "$STAGED_FILES" ] && [ -x "$DETECT_SECRETS_HOOK" ] && [ -f ".secrets.baseline" ]; then
     echo "-- detect-secrets (staged files) --"

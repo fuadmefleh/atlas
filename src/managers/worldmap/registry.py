@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from src.core.logging_config import get_api_logger
+from .gdelt import LASTUPDATE as GDELT_LASTUPDATE, fetch_gdelt_rows, parse_gdelt
 from .geocode import geolocate, jitter
 from .model import (
     MapFeature,
@@ -48,6 +49,10 @@ class SourceAdapter:
     headers: dict = field(default_factory=dict)
     response_type: str = "json"  # "json" | "text"
     requires_env: tuple = ()  # env vars that must be set, else the layer is disabled
+    # Optional custom async fetch(timeout) → raw, for multi-step / binary sources
+    # (e.g. GDELT: lastupdate.txt → download zip → CSV rows) that don't fit a
+    # single HTTP GET. When set, `url`/`params`/`response_type` are ignored.
+    fetch: Optional[Callable] = None
 
 
 @dataclass
@@ -439,6 +444,9 @@ REGISTRY: list[LayerDef] = [
     LayerDef("uv_index", "UV index (cities)", "climate", "#e0a52e", False,
              _uv_adapters(), cache_ttl=21600),  # 6h — OpenUV free quota ~50/day
     # ── Conflict ─────────────────────────────────────────────────────────────
+    LayerDef("gdelt_conflict", "Conflict events (GDELT)", "conflict", "#d64545", True,
+             [SourceAdapter(url=GDELT_LASTUPDATE, parse=parse_gdelt, fetch=fetch_gdelt_rows)],
+             cache_ttl=900),  # keyless, precise geo, updates every 15 min
     LayerDef("conflict", "Conflict events (ACLED)", "conflict", "#e2705a", True,
              [SourceAdapter(url=ACLED, parse=parse_acled,
                             params={"key": "{ACLED_KEY}", "email": "{ACLED_EMAIL}",

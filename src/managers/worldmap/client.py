@@ -75,6 +75,8 @@ class WorldMapClient:
     async def _get(self, adapter: SourceAdapter):
         if self._fetch is not None:
             return await self._fetch(adapter)
+        if adapter.fetch is not None:  # custom multi-step / binary fetch (e.g. GDELT)
+            return await adapter.fetch(self._timeout)
         import httpx
 
         url = _subst(adapter.url)

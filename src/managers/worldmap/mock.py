@@ -70,6 +70,10 @@ _MOCK: dict[str, list[MapFeature]] = {
         _f("conflict", "1", 48.379, 31.166, "Battle", 0.6, "Sample conflict event.", meta={"fatalities": 30}),
         _f("conflict", "2", 31.046, 34.851, "Explosions/Remote violence", 0.4, meta={"fatalities": 20}),
     ],
+    "gdelt_conflict": [
+        _f("gdelt_conflict", "1", 50.45, 30.5, "Forces clash near contested area", 0.7, "Kyiv, Ukraine · 18 mentions", meta={"quadClass": 4, "mentions": 18}),
+        _f("gdelt_conflict", "2", 31.5, 34.45, "Cross-border strikes reported", 0.5, meta={"quadClass": 4, "mentions": 9}),
+    ],
     "aircraft": [
         _f("aircraft", "1", 46.143, 7.917, "TVF38EU", meta={"callsign": "TVF38EU"}),
         _f("aircraft", "2", 40.641, -73.778, "UAL42", meta={"callsign": "UAL42"}),

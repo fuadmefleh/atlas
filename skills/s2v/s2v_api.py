@@ -8,7 +8,6 @@ server serves it at /api/chatty/chat-media/<file> (same path video_api.py uses).
 import asyncio
 import json
 import math
-import os
 import subprocess
 import uuid
 from pathlib import Path
@@ -154,20 +153,20 @@ async def _fetch_output(session: aiohttp.ClientSession, fileinfo: dict) -> bytes
 def _save_video(data: bytes) -> str:
     filename = f"{uuid.uuid4()}.mp4"
     (_chat_uploads_dir() / filename).write_bytes(data)
-    api_key = os.getenv("CHATTY_WEB_API_KEY", "changeme")
-    return f"/api/chatty/chat-media/{filename}?api_key={api_key}"
+    return f"/api/chatty/chat-media/{filename}"
 
 
 async def generate_s2v(image_path: Path, audio_path: Path, *,
                        prompt: str, resolution: str) -> dict:
     try:
-        await ensure_comfy_up()
-
         seconds = audio_seconds(audio_path)
         if seconds > config.S2V_MAX_AUDIO_SECONDS:
             return {"success": False,
                     "error": f"Audio is too long ({seconds:.0f}s > "
                              f"{config.S2V_MAX_AUDIO_SECONDS}s limit)"}
+
+        await ensure_comfy_up()
+
         total_frames = extension_count(seconds) * 77
         width, height = config.S2V_RESOLUTIONS.get(
             resolution, config.S2V_RESOLUTIONS[config.S2V_DEFAULT_RESOLUTION])

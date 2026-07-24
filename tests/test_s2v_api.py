@@ -98,6 +98,8 @@ async def test_generate_reports_launcher_failure(monkeypatch, tmp_path):
     img = tmp_path / "a.png"; img.write_bytes(b"img")
     aud = tmp_path / "a.wav"; aud.write_bytes(b"aud")
 
+    monkeypatch.setattr(api, "audio_seconds", lambda p: 5.0)
+
     async def boom():
         raise RuntimeError("launcher unreachable")
     monkeypatch.setattr(api, "ensure_comfy_up", boom)
@@ -105,3 +107,13 @@ async def test_generate_reports_launcher_failure(monkeypatch, tmp_path):
     result = await api.generate_s2v(img, aud, prompt="x", resolution="480p")
     assert result["success"] is False
     assert "launcher unreachable" in result["error"]
+
+
+def test_save_video_returns_bare_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(api, "_chat_uploads_dir", lambda: tmp_path)
+
+    url = api._save_video(b"data")
+
+    assert url.startswith("/api/chatty/chat-media/")
+    assert url.endswith(".mp4")
+    assert "?api_key=" not in url

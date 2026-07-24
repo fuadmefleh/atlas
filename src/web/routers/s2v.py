@@ -20,6 +20,15 @@ router = APIRouter(prefix="/api/chatty", tags=["s2v"],
                    dependencies=[Depends(require_api_key)])
 
 _IMAGE_EXTS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+_AUDIO_EXTS = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/ogg": "ogg",
+    "audio/webm": "webm",
+}
 
 
 def _job_upload_dir(job_id: str) -> Path:
@@ -62,7 +71,7 @@ async def create_s2v_job(
         _mgr.delete_job(job["id"])
         _remove_job_uploads(job["id"])
         raise HTTPException(400, "Empty audio file")
-    audio_ext = (audio.filename or "clip.wav").rsplit(".", 1)[-1].lower()
+    audio_ext = _AUDIO_EXTS.get((audio.content_type or "").split(";")[0].strip().lower(), "wav")
     audio_path = upload_dir / f"audio.{audio_ext}"
     audio_path.write_bytes(audio_bytes)
 

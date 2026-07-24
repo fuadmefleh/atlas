@@ -1,51 +1,51 @@
-"""World Map endpoints — proxy + normalize a self-hosted worldmonitor.
+"""World Map endpoints — fetch + normalize geolocated events from public APIs.
 
-The frontend talks only to these routes; all worldmonitor specifics (endpoint
-shapes, API key, rate limits, mock fallback) are handled server-side by
-src/managers/worldmonitor/. See the design doc for the full contract.
+The frontend talks only to these routes; all source specifics (URLs, response
+shapes, API keys, rate limits, caching) are handled server-side by
+src/managers/worldmap/. See the design doc for the full contract.
 """
+import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 
 from src.core.logging_config import get_api_logger
-from src.managers.worldmonitor import REGISTRY, WorldMonitorClient
+from src.managers.worldmap import REGISTRY, WorldMapClient
 from src.web import config
 from src.web.auth import require_api_key
 
 logger = get_api_logger()
 
 router = APIRouter(
-    prefix="/api/chatty/worldmonitor",
-    tags=["worldmonitor"],
+    prefix="/api/chatty/worldmap",
+    tags=["worldmap"],
     dependencies=[Depends(require_api_key)],
 )
 
 # One client instance holds the per-layer TTL cache across requests.
-_client = WorldMonitorClient(
-    base_url=config.WORLDMONITOR_BASE_URL,
-    api_key=config.WORLDMONITOR_API_KEY,
-    ttl=config.WORLDMONITOR_CACHE_TTL,
-)
+_client = WorldMapClient(mock=config.WORLDMAP_MOCK, ttl=config.WORLDMAP_CACHE_TTL)
 
 
 @router.get("/health")
-async def worldmonitor_health():
+async def worldmap_health():
     return {
-        "configured": bool(config.WORLDMONITOR_BASE_URL),
         "mode": _client.mode,
-        "base_url_set": bool(config.WORLDMONITOR_BASE_URL),
+        "sources": {
+            "firms": bool(os.environ.get("NASA_FIRMS_MAP_KEY")),
+            "waqi": bool(os.environ.get("WAQI_TOKEN")),
+            "acled": bool(os.environ.get("ACLED_KEY") and os.environ.get("ACLED_EMAIL")),
+        },
     }
 
 
 @router.get("/layers")
-async def worldmonitor_layers():
+async def worldmap_layers():
     """The layer registry, so the frontend panel is server-driven."""
     return {"layers": [layer.to_public() for layer in REGISTRY]}
 
 
 @router.get("/features")
-async def worldmonitor_features(
+async def worldmap_features(
     layers: Optional[str] = Query(
         default=None,
         description="Comma-separated layer keys. Omitted → all registered layers.",

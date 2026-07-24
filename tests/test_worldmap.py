@@ -1,0 +1,277 @@
+"""Tests for the World Map data layer + endpoints (direct public-API sources).
+
+Covers the per-source parsers, registry integrity, the client's live/mock modes,
+per-layer isolation, key-gated "disabled" status, TTL cache, and the routes.
+"""
+import asyncio
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+import chatty_web_server as server
+from src.managers.worldmap import REGISTRY, REGISTRY_BY_KEY, WorldMapClient
+from src.managers.worldmap.client import _subst
+from src.managers.worldmap.model import ms_to_iso, polygon_centroid
+from src.managers.worldmap.registry import (
+    GROUPS,
+    parse_acled,
+    parse_eonet,
+    parse_firms,
+    parse_opensky,
+    parse_usgs,
+    parse_waqi,
+)
+from src.web import config
+
+
+# ── model helpers ────────────────────────────────────────────────────────────
+
+def test_ms_to_iso_converts_epoch_millis():
+    assert ms_to_iso(1784802103909).startswith("2026-")
+    assert ms_to_iso(None) is None
+
+
+def test_polygon_centroid_point_passthrough():
+    assert polygon_centroid([-121.0, 44.8]) == (-121.0, 44.8)
+
+
+def test_polygon_centroid_reduces_polygon():
+    ring = [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]]
+    lon, lat = polygon_centroid(ring)
+    assert lon == pytest.approx(1.0) and lat == pytest.approx(1.0)
+
+
+# ── parsers ──────────────────────────────────────────────────────────────────
+
+def test_parse_usgs_geojson():
+    raw = {"features": [{
+        "id": "tx1", "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [-100.976, 35.902, 5.6]},
+        "properties": {"mag": 5.0, "place": "Texas", "time": 1784802103909,
+                       "url": "https://usgs/eq/tx1"},
+    }]}
+    feats = parse_usgs(raw, "earthquakes")
+    assert len(feats) == 1
+    f = feats[0]
+    assert f.lat == 35.902 and f.lon == -100.976
+    assert f.title == "Texas"
+    assert f.severity == pytest.approx(0.5)
+    assert f.meta["depthKm"] == 5.6
+    assert f.sources[0]["url"] == "https://usgs/eq/tx1"
+    assert f.ts.startswith("2026-")
+
+
+def test_parse_eonet_point_and_polygon():
+    raw = {"events": [
+        {"id": "p", "title": "Wildfire A", "sources": [{"id": "IRWIN", "url": "http://x"}],
+         "geometry": [{"date": "2026-07-23T11:55:00Z", "type": "Point",
+                       "coordinates": [-121.0, 44.8], "magnitudeValue": 800, "magnitudeUnit": "acres"}]},
+        {"id": "poly", "title": "Storm B",
+         "geometry": [{"date": "2026-07-23T00:00:00Z", "type": "Polygon",
+                       "coordinates": [[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]]}]},
+    ]}
+    feats = parse_eonet(raw, "wildfires")
+    assert len(feats) == 2
+    assert feats[0].lat == 44.8 and feats[0].meta["magnitudeValue"] == 800
+    assert feats[0].sources[0]["url"] == "http://x"
+    assert feats[1].lon == pytest.approx(1.0) and feats[1].lat == pytest.approx(1.0)
+
+
+def test_parse_opensky_state_vectors():
+    raw = {"states": [
+        ["abc", "BAW117 ", "United Kingdom", 0, 0, -0.454, 51.470, 11000, False, 250],
+        ["def", None, "France", 0, 0, 7.9, 46.1, 10000, False, 228],
+    ]}
+    feats = parse_opensky(raw, "aircraft")
+    assert len(feats) == 2
+    assert feats[0].title == "BAW117" and feats[0].lat == 51.470
+    assert feats[1].title == "Aircraft"  # blank callsign
+
+
+def test_parse_opensky_skips_null_coords():
+    raw = {"states": [["x", "Y", "US", 0, 0, None, None, 0]]}
+    assert parse_opensky(raw, "aircraft") == []
+
+
+def test_parse_firms_csv_sorts_by_frp():
+    csv_text = (
+        "latitude,longitude,bright_ti4,acq_date,acq_time,confidence,frp\n"
+        "10.0,20.0,300,2026-07-24,1130,n,15.0\n"
+        "11.0,21.0,320,2026-07-24,1131,n,88.0\n"
+    )
+    feats = parse_firms(csv_text, "wildfire_hotspots")
+    assert len(feats) == 2
+    assert feats[0].meta["frp"] == 88.0  # highest FRP first
+    assert feats[0].severity == pytest.approx(0.88)
+    assert feats[0].ts == "2026-07-24T11:31:00Z"
+
+
+def test_parse_waqi_skips_missing_aqi():
+    raw = {"status": "ok", "data": [
+        {"lat": 28.6, "lon": 77.2, "aqi": "210", "uid": 1, "station": {"name": "Delhi"}},
+        {"lat": 1.0, "lon": 2.0, "aqi": "-", "uid": 2, "station": {"name": "NoData"}},
+    ]}
+    feats = parse_waqi(raw, "air_quality")
+    assert len(feats) == 1
+    assert feats[0].meta["aqi"] == 210
+    assert feats[0].severity == pytest.approx(210 / 300.0)
+
+
+def test_parse_acled_uses_fatalities_for_severity():
+    raw = {"data": [{"event_id_cnty": "SYR1", "latitude": "34.8", "longitude": "38.9",
+                     "event_type": "Battle", "fatalities": "25", "event_date": "2026-07-20",
+                     "country": "Syria", "notes": "x"}]}
+    feats = parse_acled(raw, "conflict")
+    assert len(feats) == 1
+    assert feats[0].lat == 34.8 and feats[0].title == "Battle"
+    assert feats[0].severity == pytest.approx(0.5)
+
+
+# ── env substitution ─────────────────────────────────────────────────────────
+
+def test_subst_fills_env(monkeypatch):
+    monkeypatch.setenv("WAQI_TOKEN", "secret123")
+    assert _subst("https://api/?token={WAQI_TOKEN}") == "https://api/?token=secret123"
+
+
+# ── registry integrity ───────────────────────────────────────────────────────
+
+def test_registry_keys_unique_and_valid():
+    keys = [l.key for l in REGISTRY]
+    assert len(keys) == len(set(keys))
+    for layer in REGISTRY:
+        assert layer.group in GROUPS
+        assert layer.adapters
+        assert layer.color.startswith("#") and len(layer.color) == 7
+
+
+def test_registry_covers_all_groups():
+    assert {l.group for l in REGISTRY} == set(GROUPS)
+
+
+def test_key_gated_layers_declare_requires_env():
+    aq = REGISTRY_BY_KEY["air_quality"].adapters[0]
+    assert aq.requires_env == ("WAQI_TOKEN",)
+    conflict = REGISTRY_BY_KEY["conflict"].adapters[0]
+    assert set(conflict.requires_env) == {"ACLED_KEY", "ACLED_EMAIL"}
+
+
+# ── client: mock mode ────────────────────────────────────────────────────────
+
+def test_mock_mode_returns_features():
+    client = WorldMapClient(mock=True)
+    assert client.mode == "mock"
+    feats, statuses, mock = asyncio.run(client.fetch_features(["earthquakes", "wildfires"]))
+    assert mock is True and len(feats) > 0
+    assert all(s.status == "ok" for s in statuses.values())
+
+
+# ── client: live per-layer isolation ─────────────────────────────────────────
+
+def test_per_layer_isolation():
+    async def fake_fetch(adapter):
+        if "earthquake" in adapter.url:
+            return {"features": [{"id": "q", "geometry": {"coordinates": [10, 20]},
+                                  "properties": {"mag": 6.0, "place": "x", "time": 1784802103909}}]}
+        raise RuntimeError("eonet down")
+
+    client = WorldMapClient(fetch=fake_fetch)
+    assert client.mode == "live"
+    feats, statuses, mock = asyncio.run(client.fetch_features(["earthquakes", "wildfires"]))
+    assert mock is False
+    assert statuses["earthquakes"].status == "ok" and statuses["earthquakes"].count == 1
+    assert statuses["wildfires"].status == "error" and "down" in statuses["wildfires"].error
+    assert any(f.layer == "earthquakes" for f in feats)
+
+
+# ── client: key-gated disabled ───────────────────────────────────────────────
+
+def test_layer_disabled_when_key_missing(monkeypatch):
+    monkeypatch.delenv("WAQI_TOKEN", raising=False)
+    client = WorldMapClient()  # live; disabled short-circuits before any network call
+    feats, statuses, _ = asyncio.run(client.fetch_features(["air_quality"]))
+    assert statuses["air_quality"].status == "disabled"
+    assert "WAQI_TOKEN" in statuses["air_quality"].note
+    assert feats == []
+
+
+def test_layer_enabled_when_key_present(monkeypatch):
+    monkeypatch.setenv("WAQI_TOKEN", "tok")
+
+    async def fake_fetch(adapter):
+        return {"status": "ok", "data": [
+            {"lat": 1.0, "lon": 2.0, "aqi": "50", "uid": 9, "station": {"name": "S"}}]}
+
+    client = WorldMapClient(fetch=fake_fetch)
+    feats, statuses, _ = asyncio.run(client.fetch_features(["air_quality"]))
+    assert statuses["air_quality"].status == "ok"
+    assert len(feats) == 1
+
+
+# ── client: TTL cache ────────────────────────────────────────────────────────
+
+def test_cache_within_ttl():
+    calls = {"n": 0}
+
+    async def fake_fetch(adapter):
+        calls["n"] += 1
+        return {"features": [{"id": "q", "geometry": {"coordinates": [1, 2]},
+                              "properties": {"mag": 5, "place": "x", "time": 1}}]}
+
+    t = {"v": 0.0}
+    client = WorldMapClient(fetch=fake_fetch, ttl=10, clock=lambda: t["v"])
+    asyncio.run(client.fetch_features(["earthquakes"]))
+    assert calls["n"] == 1
+    t["v"] = 5.0
+    asyncio.run(client.fetch_features(["earthquakes"]))
+    assert calls["n"] == 1  # cached
+    t["v"] = 20.0
+    asyncio.run(client.fetch_features(["earthquakes"]))
+    assert calls["n"] == 2  # expired → refetched
+
+
+# ── routes ───────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def client():
+    return TestClient(server.app)
+
+
+def _headers():
+    return {"X-API-Key": config.API_KEY}
+
+
+def test_features_requires_api_key(client):
+    assert client.get("/api/chatty/worldmap/features", headers={"X-API-Key": "wrong"}).status_code == 401
+
+
+def test_layers_route_returns_registry(client):
+    resp = client.get("/api/chatty/worldmap/layers", headers=_headers())
+    assert resp.status_code == 200
+    layers = resp.json()["layers"]
+    assert len(layers) == len(REGISTRY)
+    assert {"key", "label", "group", "color", "default_on"} == set(layers[0])
+
+
+def test_health_route(client):
+    resp = client.get("/api/chatty/worldmap/health", headers=_headers())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mode"] in ("live", "mock")
+    assert set(body["sources"]) == {"firms", "waqi", "acled"}
+
+
+def test_features_route_mock(client):
+    # Swap the module client for a deterministic mock one so we don't hit the network.
+    with patch("src.web.routers.worldmap._client", WorldMapClient(mock=True)):
+        resp = client.get("/api/chatty/worldmap/features?layers=earthquakes,wildfires", headers=_headers())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mock"] is True and body["count"] > 0
+    assert set(body["layers"]) == {"earthquakes", "wildfires"}
+    assert {"id", "layer", "lat", "lon", "title"} <= set(body["features"][0])

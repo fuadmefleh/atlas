@@ -48,7 +48,9 @@ const LayerPanel: React.FC<LayerPanelProps> = ({ layers, activeKeys, statuses, o
                         style={{ backgroundColor: layer.color }}
                       />
                       <span className={active ? 'text-ink' : 'text-muted'}>{layer.label}</span>
-                      {status?.status === 'error' ? (
+                      {status?.status === 'disabled' ? (
+                        <span className="ml-auto text-[11px]" title={status.note || 'API key not configured'}>🔑</span>
+                      ) : status?.status === 'error' ? (
                         <span className="ml-auto text-[11px] text-alert-red" title={status.error}>⚠</span>
                       ) : (
                         active && status && (

@@ -1703,9 +1703,10 @@ export interface WorldMapFeature {
 }
 
 export interface WorldLayerStatus {
-  status: 'ok' | 'error';
+  status: 'ok' | 'error' | 'disabled';
   count: number;
   error?: string;
+  note?: string;
 }
 
 export interface WorldMapFeaturesResponse {
@@ -1715,7 +1716,7 @@ export interface WorldMapFeaturesResponse {
   count: number;
 }
 
-const WM = '/api/chatty/worldmonitor';
+const WM = '/api/chatty/worldmap';
 
 export const fetchWorldMapLayers = async (): Promise<WorldLayerDef[]> => {
   const res = await chattyApi.get<{ layers: WorldLayerDef[] }>(`${WM}/layers`);

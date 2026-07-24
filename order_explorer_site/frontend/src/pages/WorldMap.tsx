@@ -236,7 +236,7 @@ const WorldMap: React.FC = () => {
 
       {mock && (
         <div className="mb-2 rounded-md border border-alert-amber/40 bg-alert-amber/10 px-3 py-1.5 text-[12.5px] text-alert-amber">
-          Showing sample data — worldmonitor not connected. Set <code className="font-mono">WORLDMONITOR_BASE_URL</code> to go live.
+          Showing sample data (<code className="font-mono">WORLDMAP_MOCK</code> is set). Live sources: USGS, NASA EONET, OpenSky.
         </div>
       )}
       {error && <p className="mb-2 text-sm text-alert-red">{error}</p>}

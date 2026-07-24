@@ -37,7 +37,7 @@ from src.web.routers import (
     watchlist,
     webcam,
     whatsapp,
-    worldmonitor,
+    worldmap,
 )
 
 
@@ -73,7 +73,7 @@ def create_app() -> FastAPI:
         health, notes, transcriptions, audio, media, chat_media, watchlist, insights,
         reminders, requests_router, video_production, trending, webcam, memory_wiki,
         code_browser, system, gmail, whatsapp, linkedin, sessions, chat_ws, taste_audit,
-        png_stamp, blog, global_watch, linkedin_posts, s2v, imagegen, worldmonitor,
+        png_stamp, blog, global_watch, linkedin_posts, s2v, imagegen, worldmap,
     ):
         app.include_router(router_module.router)
 

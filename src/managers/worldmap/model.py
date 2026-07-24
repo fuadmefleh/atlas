@@ -66,6 +66,38 @@ def clamp01(v: Optional[float]) -> Optional[float]:
     return max(0.0, min(1.0, f))
 
 
+def ms_to_iso(ms: Any) -> Optional[str]:
+    """Epoch-milliseconds → ISO-8601 UTC (USGS uses ms timestamps)."""
+    n = _num(ms)
+    if n is None:
+        return None
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(n / 1000.0, tz=timezone.utc).isoformat()
+
+
+def polygon_centroid(coords: Any) -> Optional[tuple]:
+    """Reduce a GeoJSON Point/Polygon coordinate blob to a single (lon, lat).
+
+    EONET geometries are either Point ([lon, lat]) or Polygon
+    ([[[lon, lat], ...]]); we plot one marker per event, so a polygon collapses
+    to the mean of its outer ring.
+    """
+    if not isinstance(coords, (list, tuple)) or not coords:
+        return None
+    # Point: [lon, lat]
+    if _num(coords[0]) is not None and _num(coords[1] if len(coords) > 1 else None) is not None:
+        return (_num(coords[0]), _num(coords[1]))
+    # Polygon: [[[lon, lat], ...]] → average the first ring
+    try:
+        ring = coords[0]
+        pts = [(float(p[0]), float(p[1])) for p in ring if len(p) >= 2]
+        if not pts:
+            return None
+        return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 _TS_KEYS = (
     "ts", "time", "timestamp", "date", "eventDate", "publishedAt",
     "createdAt", "created_at", "measuredAt", "updatedAt", "fetchedAt",

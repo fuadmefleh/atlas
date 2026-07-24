@@ -1238,7 +1238,7 @@ export const deleteVideoJob = async (jobId: string): Promise<void> => {
 export type S2VJobStatus =
   | 'queued' | 'starting_comfy' | 'uploading' | 'generating'
   | 'downloading' | 'completed' | 'failed';
-export type S2VResolution = '384' | '512';
+export type S2VResolution = '384' | '448';
 
 export interface S2VJob {
   id: string;

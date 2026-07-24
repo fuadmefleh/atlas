@@ -84,9 +84,17 @@ LINK to a shared "Chunk Length" primitive (77 frames). 1 main + 2 Extend stages
 duration. Overwriting a linked `length` with an int breaks the graph, so
 `patch_workflow` deliberately leaves length wiring alone.
 
-**VRAM.** WAN 2.2 S2V's 3D attention over a 77-frame chunk is heavy: **512×512
-already peaks the A6000's 48 GB**; larger sizes OOM at the KSampler. Resolution
-options are 384 and 512 only.
+**VRAM.** WAN 2.2 S2V's 3D attention over a 77-frame chunk is heavy — the
+activation spike at the KSampler OOMs the A6000's 48 GB unless headroom is
+reserved. Two mitigations, both required for reliable back-to-back jobs:
+- The launcher starts ComfyUI with **`--reserve-vram 12`** (`COMFY_EXTRA_ARGS`
+  in `comfy_launcher/launcher.py`), forcing more model-weight offload to the
+  box's 60 GB system RAM so the KSampler spike has room.
+- Atlas calls ComfyUI **`/free`** (free cached VRAM, keep models loaded) before
+  each job to defragment the allocator between generations.
+
+Resolution options are **384 and 448** (square). Even with the reserve, 512+
+sits too close to the ceiling to be reliable.
 
 **Extra model beyond the four base files:** the template samples in 4 steps via
 `models/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors`

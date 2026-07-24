@@ -19,6 +19,10 @@ from fastapi import FastAPI
 COMFY_DIR = os.environ.get("COMFY_DIR", os.path.expanduser("~/comfy/ComfyUI"))
 COMFY_PY = os.environ.get("COMFY_PY", os.path.expanduser("~/comfy/venv/bin/python"))
 COMFY_PORT = int(os.environ.get("COMFY_PORT", "8188"))
+# Extra ComfyUI args. WAN 2.2 S2V 14B's video-attention activation spike OOMs
+# the A6000's 48 GB unless we reserve headroom: --reserve-vram forces more model
+# weight offload to the 60 GB system RAM, leaving room for the KSampler spike.
+COMFY_EXTRA_ARGS = os.environ.get("COMFY_EXTRA_ARGS", "--reserve-vram 12").split()
 IDLE_TIMEOUT = int(os.environ.get("S2V_IDLE_TIMEOUT", "600"))  # seconds
 READY_TIMEOUT = int(os.environ.get("COMFY_READY_TIMEOUT", "300"))
 REAP_INTERVAL = 30
@@ -72,7 +76,7 @@ def _comfy_responds() -> bool:
 def _start_comfy_process() -> int:
     proc = subprocess.Popen(
         [COMFY_PY, os.path.join(COMFY_DIR, "main.py"),
-         "--listen", "0.0.0.0", "--port", str(COMFY_PORT)],
+         "--listen", "0.0.0.0", "--port", str(COMFY_PORT), *COMFY_EXTRA_ARGS],
         cwd=COMFY_DIR,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

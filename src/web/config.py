@@ -63,13 +63,14 @@ COMFY_URL = os.getenv("COMFY_URL", "http://192.168.18.150:8188")
 # the finished video is trimmed to the audio length, so audio beyond this can't
 # be animated. Cap accordingly. (Dynamic length is a future enhancement.)
 S2V_MAX_AUDIO_SECONDS = int(os.getenv("S2V_MAX_AUDIO_SECONDS", "14"))
-S2V_DEFAULT_RESOLUTION = os.getenv("S2V_DEFAULT_RESOLUTION", "512")
+S2V_DEFAULT_RESOLUTION = os.getenv("S2V_DEFAULT_RESOLUTION", "384")
 # Label -> (width, height) for the WanSoundImageToVideo node. WAN 2.2 S2V's
 # full 3D video attention over a 77-frame chunk is very VRAM-hungry: 512x512
-# already peaks the RTX A6000's 48 GB, so nothing larger fits without offload.
+# peaks the RTX A6000's 48 GB and OOMs intermittently at the KSampler, so the
+# options are capped at 448 to leave real headroom.
 S2V_RESOLUTIONS = {
     "384": (384, 384),
-    "512": (512, 512),
+    "448": (448, 448),
 }
 S2V_JOBS_DIR = PROJECT_ROOT / "data" / "s2v_jobs"
 S2V_SUBJECTS_DIR = PROJECT_ROOT / "data" / "s2v_subjects"

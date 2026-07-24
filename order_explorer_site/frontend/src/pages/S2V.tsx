@@ -13,7 +13,7 @@ import EmptyState from '../components/ui/EmptyState';
 import { useToast } from '../hooks/useToast';
 
 const POLL_MS = 3000;
-const RESOLUTIONS: S2VResolution[] = ['512', '384'];
+const RESOLUTIONS: S2VResolution[] = ['384', '448'];
 const ACTIVE: S2VJobStatus[] = ['queued', 'starting_comfy', 'uploading', 'generating', 'downloading'];
 
 const statusTone: Record<S2VJobStatus, 'neutral' | 'teal' | 'gold' | 'ember'> = {
@@ -33,7 +33,7 @@ const S2V: React.FC = () => {
   const [error, setError] = useState('');
 
   const [prompt, setPrompt] = useState('');
-  const [resolution, setResolution] = useState<S2VResolution>('512');
+  const [resolution, setResolution] = useState<S2VResolution>('384');
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [subjectId, setSubjectId] = useState<string>('');

@@ -105,6 +105,25 @@ async def ensure_comfy_up() -> None:
         raise RuntimeError(data.get("error", "ComfyUI did not become ready"))
 
 
+async def _free_comfy(session: aiohttp.ClientSession) -> None:
+    """Ask ComfyUI to release cached VRAM before a job (best-effort).
+
+    The WAN 2.2 S2V 14B model runs right at the A6000's 48 GB ceiling, so VRAM
+    fragmentation left by a previous generation can OOM the next one. Freeing
+    cached memory (without unloading the models, which would force a slow
+    reload) defragments the allocator between jobs. Failures are ignored.
+    """
+    try:
+        async with session.post(
+            f"{config.COMFY_URL}/free",
+            json={"unload_models": False, "free_memory": True},
+            timeout=aiohttp.ClientTimeout(total=30),
+        ):
+            pass
+    except Exception:
+        pass
+
+
 async def _upload_asset(session: aiohttp.ClientSession, path: Path) -> str:
     form = aiohttp.FormData()
     form.add_field("image", path.read_bytes(), filename=path.name,
@@ -203,6 +222,7 @@ async def generate_s2v(image_path: Path, audio_path: Path, *,
             resolution, config.S2V_RESOLUTIONS[config.S2V_DEFAULT_RESOLUTION])
 
         async with aiohttp.ClientSession() as session:
+            await _free_comfy(session)  # defragment VRAM before a tight-fit job
             image_name = await _upload_asset(session, image_path)
             audio_name = await _upload_asset(session, audio_path)
             workflow = patch_workflow(

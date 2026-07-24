@@ -10,9 +10,13 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@deck.gl/core": "^9.3.7",
+    "@deck.gl/layers": "^9.3.7",
+    "@deck.gl/mapbox": "^9.3.7",
     "axios": "^1.13.4",
     "chart.js": "^4.5.1",
     "hls.js": "^1.6.16",
+    "maplibre-gl": "^6.0.0",
     "prismjs": "^1.30.0",
     "react": "^19.2.0",
     "react-chartjs-2": "^5.3.1",

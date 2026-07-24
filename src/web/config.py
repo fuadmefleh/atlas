@@ -93,6 +93,15 @@ IMAGEGEN_RESOLUTIONS = {
 IMAGEGEN_JOBS_DIR = PROJECT_ROOT / "data" / "imagegen_jobs"
 IMAGEGEN_SUBJECTS_DIR = PROJECT_ROOT / "data" / "imagegen_subjects"
 
+# ── World Map (self-hosted worldmonitor proxy) ──────────────────────────────
+# The World Map page (/world-map) renders geolocated events from a self-hosted
+# worldmonitor instance. When the base URL is unset the proxy runs in MOCK mode
+# and serves bundled sample features, so the page works before worldmonitor is
+# stood up. See docs/superpowers/specs/2026-07-24-world-map-design.md.
+WORLDMONITOR_BASE_URL = os.getenv("WORLDMONITOR_BASE_URL", "")
+WORLDMONITOR_API_KEY = os.getenv("WORLDMONITOR_API_KEY", "")
+WORLDMONITOR_CACHE_TTL = int(os.getenv("WORLDMONITOR_CACHE_TTL_SECONDS", "60"))
+
 # ── Code browser ──────────────────────────────────────────────────────────────
 CODE_EXCLUDE_DIRS = {
     ".git", "venv", "env", "ENV", "node_modules", "__pycache__",

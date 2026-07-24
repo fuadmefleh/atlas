@@ -1678,4 +1678,56 @@ export const deleteLinkedInDraft = async (id: string): Promise<void> => {
   await chattyApi.delete(`${LP}/drafts/${id}`);
 };
 
+// ── World Map (self-hosted worldmonitor proxy) ──────────────────────────────
+export type WorldLayerGroup = 'conflict' | 'natural' | 'climate' | 'transport';
+
+export interface WorldLayerDef {
+  key: string;
+  label: string;
+  group: WorldLayerGroup;
+  color: string;
+  default_on: boolean;
+}
+
+export interface WorldMapFeature {
+  id: string;
+  layer: string;
+  lat: number;
+  lon: number;
+  title: string;
+  severity?: number | null;
+  ts?: string | null;
+  summary?: string | null;
+  meta?: Record<string, unknown>;
+  sources?: { title: string; url: string }[];
+}
+
+export interface WorldLayerStatus {
+  status: 'ok' | 'error';
+  count: number;
+  error?: string;
+}
+
+export interface WorldMapFeaturesResponse {
+  features: WorldMapFeature[];
+  layers: Record<string, WorldLayerStatus>;
+  mock: boolean;
+  count: number;
+}
+
+const WM = '/api/chatty/worldmonitor';
+
+export const fetchWorldMapLayers = async (): Promise<WorldLayerDef[]> => {
+  const res = await chattyApi.get<{ layers: WorldLayerDef[] }>(`${WM}/layers`);
+  return res.data.layers;
+};
+
+export const fetchWorldMapFeatures = async (
+  layerKeys?: string[],
+): Promise<WorldMapFeaturesResponse> => {
+  const params = layerKeys && layerKeys.length ? { layers: layerKeys.join(',') } : undefined;
+  const res = await chattyApi.get<WorldMapFeaturesResponse>(`${WM}/features`, { params });
+  return res.data;
+};
+
 export default chattyApi;

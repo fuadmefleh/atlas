@@ -1,0 +1,280 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import { MapboxOverlay } from '@deck.gl/mapbox';
+import { ScatterplotLayer } from '@deck.gl/layers';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import {
+  fetchWorldMapLayers,
+  fetchWorldMapFeatures,
+  type WorldLayerDef,
+  type WorldMapFeature,
+  type WorldLayerStatus,
+} from '../chattyApi';
+import PageHeader from '../components/ui/PageHeader';
+import PulseDot from '../components/ui/PulseDot';
+import Spinner from '../components/ui/Spinner';
+import LayerPanel from '../components/worldmap/LayerPanel';
+import FeatureDetail from '../components/worldmap/FeatureDetail';
+import Legend from '../components/worldmap/Legend';
+import { hexToRgb } from '../components/worldmap/worldmap-shared';
+
+const REFRESH_MS = 60_000;
+const DARK_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+const LIGHT_STYLE = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
+
+const isDark = () => document.documentElement.classList.contains('dark');
+const styleUrl = () => (isDark() ? DARK_STYLE : LIGHT_STYLE);
+
+/** Read initial map view from the URL (?c=lat,lon&z=zoom) so views are shareable. */
+const initialView = () => {
+  const p = new URLSearchParams(window.location.search);
+  const c = p.get('c')?.split(',').map(Number);
+  const z = Number(p.get('z'));
+  if (c && c.length === 2 && Number.isFinite(c[0]) && Number.isFinite(c[1])) {
+    return { center: [c[1], c[0]] as [number, number], zoom: Number.isFinite(z) ? z : 1.6 };
+  }
+  return { center: [10, 25] as [number, number], zoom: 1.4 };
+};
+
+const WorldMap: React.FC = () => {
+  const mapContainer = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const overlayRef = useRef<MapboxOverlay | null>(null);
+
+  const [layers, setLayers] = useState<WorldLayerDef[]>([]);
+  const [activeKeys, setActiveKeys] = useState<Set<string>>(new Set());
+  const [features, setFeatures] = useState<WorldMapFeature[]>([]);
+  const [statuses, setStatuses] = useState<Record<string, WorldLayerStatus>>({});
+  const [mock, setMock] = useState(false);
+  const [selected, setSelected] = useState<WorldMapFeature | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [paused, setPaused] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+
+  const colorByLayer = useMemo(() => {
+    const m: Record<string, [number, number, number]> = {};
+    layers.forEach((l) => { m[l.key] = hexToRgb(l.color); });
+    return m;
+  }, [layers]);
+
+  const layerByKey = useMemo(() => {
+    const m: Record<string, WorldLayerDef> = {};
+    layers.forEach((l) => { m[l.key] = l; });
+    return m;
+  }, [layers]);
+
+  // ── Load the registry once, seed active layers from default_on ──────────────
+  useEffect(() => {
+    fetchWorldMapLayers()
+      .then((defs) => {
+        setLayers(defs);
+        setActiveKeys(new Set(defs.filter((d) => d.default_on).map((d) => d.key)));
+      })
+      .catch(() => setError('Failed to load layer registry'));
+  }, []);
+
+  // ── Data loading (kept in a ref so the refresh interval stays stable) ───────
+  const load = useCallback(async (keys: Set<string>) => {
+    if (keys.size === 0) {
+      setFeatures([]);
+      setStatuses({});
+      setLoading(false);
+      return;
+    }
+    try {
+      const res = await fetchWorldMapFeatures([...keys]);
+      setFeatures(res.features);
+      setStatuses(res.layers);
+      setMock(res.mock);
+      setLastUpdated(new Date());
+      setError('');
+    } catch {
+      setError('Failed to load features');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const activeRef = useRef(activeKeys);
+  activeRef.current = activeKeys;
+
+  // Refetch whenever the active layer set changes.
+  useEffect(() => {
+    if (layers.length === 0) return;
+    load(activeKeys);
+  }, [activeKeys, layers.length, load]);
+
+  // Auto-refresh.
+  useEffect(() => {
+    if (paused) return;
+    const id = setInterval(() => loadRef.current(activeRef.current), REFRESH_MS);
+    return () => clearInterval(id);
+  }, [paused]);
+
+  // ── Map init (once) ─────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!mapContainer.current || mapRef.current) return;
+    const view = initialView();
+    const map = new maplibregl.Map({
+      container: mapContainer.current,
+      style: styleUrl(),
+      center: view.center,
+      zoom: view.zoom,
+      attributionControl: { compact: true },
+    });
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+
+    const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
+    map.addControl(overlay as unknown as maplibregl.IControl);
+
+    mapRef.current = map;
+    overlayRef.current = overlay;
+
+    // Persist viewport to the URL (shareable / reload-safe).
+    const persist = () => {
+      const c = map.getCenter();
+      const params = new URLSearchParams(window.location.search);
+      params.set('c', `${c.lat.toFixed(3)},${c.lng.toFixed(3)}`);
+      params.set('z', map.getZoom().toFixed(2));
+      window.history.replaceState(null, '', `${window.location.pathname}?${params}`);
+    };
+    map.on('moveend', persist);
+
+    // Follow the app's light/dark toggle.
+    const observer = new MutationObserver(() => {
+      const next = styleUrl();
+      if (map.getStyle()?.sprite && !next.includes(isDark() ? 'dark' : 'positron')) return;
+      map.setStyle(next);
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
+    return () => {
+      observer.disconnect();
+      map.remove();
+      mapRef.current = null;
+      overlayRef.current = null;
+    };
+  }, []);
+
+  // ── Push features into the deck.gl overlay ──────────────────────────────────
+  useEffect(() => {
+    if (!overlayRef.current) return;
+    const shown = features.filter((f) => activeKeys.has(f.layer));
+    const scatter = new ScatterplotLayer<WorldMapFeature>({
+      id: 'wm-features',
+      data: shown,
+      getPosition: (f) => [f.lon, f.lat],
+      getFillColor: (f) => {
+        const [r, g, b] = colorByLayer[f.layer] ?? [120, 120, 120];
+        const a = Math.round(140 + (f.severity ?? 0.3) * 115);
+        return [r, g, b, a];
+      },
+      stroked: true,
+      getLineColor: [255, 255, 255, 90],
+      lineWidthMinPixels: 0.5,
+      radiusUnits: 'pixels',
+      getRadius: (f) => 4 + (f.severity ?? 0.3) * 9,
+      radiusMinPixels: 3,
+      radiusMaxPixels: 18,
+      pickable: true,
+      onClick: (info) => {
+        if (info.object) setSelected(info.object as WorldMapFeature);
+        return true;
+      },
+      updateTriggers: { getFillColor: layers.length },
+    });
+    overlayRef.current.setProps({ layers: [scatter] });
+  }, [features, activeKeys, colorByLayer, layers.length]);
+
+  const toggle = useCallback((key: string) => {
+    setActiveKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const shownCount = features.filter((f) => activeKeys.has(f.layer)).length;
+
+  return (
+    <div className="flex h-[calc(100vh-4rem)] flex-col px-4 pt-4 md:px-6">
+      <PageHeader
+        eyebrow="Assistant / World Map"
+        eyebrowColor="var(--signal)"
+        title="World Map"
+        actions={
+          <div className="flex items-center gap-2.5">
+            {lastUpdated && (
+              <span className="font-mono text-[11px] text-muted">
+                {shownCount} feats · {lastUpdated.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            )}
+            <button
+              onClick={() => setPaused((p) => !p)}
+              className="rounded-md border border-line bg-transparent px-2.5 py-1.5"
+              title={paused ? 'Resume auto-refresh' : 'Pause auto-refresh'}
+            >
+              {paused ? (
+                <span className="text-xs font-semibold text-muted">Paused</span>
+              ) : (
+                <PulseDot tone="signal" label="Live" />
+              )}
+            </button>
+            <button
+              onClick={() => load(activeKeys)}
+              className="rounded-md border border-line bg-transparent px-3 py-1.5 text-xs font-semibold text-muted hover:text-ink"
+            >
+              Refresh
+            </button>
+          </div>
+        }
+      />
+
+      {mock && (
+        <div className="mb-2 rounded-md border border-alert-amber/40 bg-alert-amber/10 px-3 py-1.5 text-[12.5px] text-alert-amber">
+          Showing sample data — worldmonitor not connected. Set <code className="font-mono">WORLDMONITOR_BASE_URL</code> to go live.
+        </div>
+      )}
+      {error && <p className="mb-2 text-sm text-alert-red">{error}</p>}
+
+      <div className="relative flex min-h-0 flex-1 gap-4 pb-4">
+        {/* Layer panel */}
+        <div className="hidden w-56 shrink-0 overflow-y-auto rounded-xl border border-line bg-surface p-3 md:block">
+          {layers.length === 0 ? (
+            <Spinner label="Loading layers…" />
+          ) : (
+            <>
+              <LayerPanel layers={layers} activeKeys={activeKeys} statuses={statuses} onToggle={toggle} />
+              <div className="mt-3"><Legend /></div>
+            </>
+          )}
+        </div>
+
+        {/* Map */}
+        <div className="relative min-w-0 flex-1 overflow-hidden rounded-xl border border-line">
+          <div ref={mapContainer} className="absolute inset-0" />
+          {loading && (
+            <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-surface/90 px-2.5 py-1 text-[11px] text-muted">
+              Loading…
+            </div>
+          )}
+          {selected && (
+            <div className="absolute right-3 top-3 w-72 max-w-[calc(100%-1.5rem)] overflow-hidden rounded-xl border border-line bg-surface shadow-lg">
+              <FeatureDetail
+                feature={selected}
+                layer={layerByKey[selected.layer]}
+                onClose={() => setSelected(null)}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default WorldMap;

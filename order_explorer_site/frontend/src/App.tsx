@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import AppShell from './components/layout/AppShell';
 import AuthGate from './components/AuthGate';
@@ -53,6 +54,9 @@ import PngStamp from './pages/PngStamp';
 import ChattyBlog from './pages/ChattyBlog';
 import LinkedInPosts from './pages/LinkedInPosts';
 import GlobalWatch from './pages/GlobalWatch';
+
+// Lazy-loaded: pulls in maplibre-gl + deck.gl (~1 MB), so only /world-map pays for it.
+const WorldMap = lazy(() => import('./pages/WorldMap'));
 
 function RoutedApp() {
   const { pathname } = useLocation();
@@ -117,6 +121,14 @@ function RoutedApp() {
           <Route path="/chatty-blog" element={<ChattyBlog />} />
           <Route path="/linkedin-posts" element={<LinkedInPosts />} />
           <Route path="/global-watch" element={<GlobalWatch />} />
+          <Route
+            path="/world-map"
+            element={
+              <Suspense fallback={<div className="p-6 text-sm text-muted">Loading map…</div>}>
+                <WorldMap />
+              </Suspense>
+            }
+          />
         </Routes>
       </ErrorBoundary>
     </AppShell>

@@ -75,6 +75,17 @@ def test_set_chunk_count_builds_extra_chunks():
     assert last != ["85:182", 0] and wf[last[0]]["class_type"] == "LatentConcat"
 
 
+def test_use_tiled_vae_decode_converts_node():
+    wf = {"80": {"class_type": "VAEDecode",
+                 "inputs": {"samples": ["95", 0], "vae": ["39", 0]}}}
+    api.use_tiled_vae_decode(wf)
+    assert wf["80"]["class_type"] == "VAEDecodeTiled"
+    # tiling params added; original links preserved.
+    assert wf["80"]["inputs"]["temporal_size"] == 32
+    assert wf["80"]["inputs"]["samples"] == ["95", 0]
+    assert wf["80"]["inputs"]["vae"] == ["39", 0]
+
+
 def test_patch_workflow_blank_prompt_keeps_template_default():
     wf = _fake_workflow()
     wf["6"]["inputs"]["text"] = "template default motion prompt"

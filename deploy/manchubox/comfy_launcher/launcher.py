@@ -90,13 +90,19 @@ def _comfy_busy() -> bool:
         return False
 
 
+COMFY_LOG = os.environ.get("COMFY_LOG", os.path.expanduser("~/comfy/comfyui.log"))
+
+
 def _start_comfy_process() -> int:
+    # Log ComfyUI output to a file (not /dev/null) so OOMs and node errors are
+    # diagnosable after the fact.
+    log = open(COMFY_LOG, "ab")
     proc = subprocess.Popen(
         [COMFY_PY, os.path.join(COMFY_DIR, "main.py"),
          "--listen", "0.0.0.0", "--port", str(COMFY_PORT), *COMFY_EXTRA_ARGS],
         cwd=COMFY_DIR,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
         start_new_session=True,
     )
     return proc.pid

@@ -103,6 +103,25 @@ def patch_workflow(workflow: dict, *, image_name: str, audio_name: str,
     return workflow
 
 
+def use_tiled_vae_decode(workflow: dict) -> dict:
+    """Convert the final VAEDecode into a VAEDecodeTiled.
+
+    A plain VAEDecode of a long clip (hundreds of frames) allocates the whole
+    decode at once and OOMs — especially since manchubox shares its 48 GB GPU
+    with a resident ~26 GB llama-server, leaving ComfyUI only ~20 GB. Tiled
+    decode processes a bounded window of frames at a time (``temporal_size``),
+    so decode memory stays flat regardless of total video length.
+    """
+    for node in workflow.values():
+        if node.get("class_type") == "VAEDecode":
+            node["class_type"] = "VAEDecodeTiled"
+            node["inputs"].update({
+                "tile_size": 256, "overlap": 64,
+                "temporal_size": 32, "temporal_overlap": 8,
+            })
+    return workflow
+
+
 def set_chunk_count(workflow: dict, n_chunks: int) -> dict:
     """Rebuild the chunk chain so the video spans *n_chunks* 77-frame chunks.
 
@@ -288,6 +307,7 @@ async def generate_s2v(image_path: Path, audio_path: Path, *,
             image_name = await _upload_asset(session, image_path)
             audio_name = await _upload_asset(session, audio_path)
             workflow = set_chunk_count(_load_workflow(), n_chunks)
+            workflow = use_tiled_vae_decode(workflow)
             workflow = patch_workflow(
                 workflow, image_name=image_name, audio_name=audio_name,
                 prompt=prompt, width=width, height=height)

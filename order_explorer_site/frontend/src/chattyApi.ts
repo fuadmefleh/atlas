@@ -1234,6 +1234,83 @@ export const deleteVideoJob = async (jobId: string): Promise<void> => {
   await chattyApi.delete(`/api/chatty/video-jobs/${jobId}`);
 };
 
+// ── Talking Video (WAN 2.2 S2V) ────────────────────────────────────────────
+export type S2VJobStatus =
+  | 'queued' | 'starting_comfy' | 'uploading' | 'generating'
+  | 'downloading' | 'completed' | 'failed';
+export type S2VResolution = '480p' | '720p';
+
+export interface S2VJob {
+  id: string;
+  prompt: string;
+  resolution: string;
+  subject_id: string | null;
+  status: S2VJobStatus;
+  url: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface S2VSubject {
+  id: string;
+  name: string;
+  image_filename: string;
+  created_at: string;
+}
+
+export const fetchS2VJobs = async (limit = 50): Promise<S2VJob[]> => {
+  const res = await chattyApi.get<S2VJob[]>('/api/chatty/s2v-jobs', { params: { limit } });
+  return res.data;
+};
+
+export const createS2VJob = async (args: {
+  audio: File;
+  image?: File | null;
+  subjectId?: string | null;
+  prompt: string;
+  resolution: S2VResolution;
+}): Promise<S2VJob> => {
+  const form = new FormData();
+  form.append('audio', args.audio);
+  if (args.image) form.append('image', args.image);
+  if (args.subjectId) form.append('subject_id', args.subjectId);
+  form.append('prompt', args.prompt);
+  form.append('resolution', args.resolution);
+  const res = await chattyApi.post<S2VJob>('/api/chatty/s2v-jobs', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return res.data;
+};
+
+export const getS2VJob = async (id: string): Promise<S2VJob> => {
+  const res = await chattyApi.get<S2VJob>(`/api/chatty/s2v-jobs/${id}`);
+  return res.data;
+};
+
+export const deleteS2VJob = async (id: string): Promise<void> => {
+  await chattyApi.delete(`/api/chatty/s2v-jobs/${id}`);
+};
+
+export const fetchS2VSubjects = async (): Promise<S2VSubject[]> => {
+  const res = await chattyApi.get<S2VSubject[]>('/api/chatty/s2v-subjects');
+  return res.data;
+};
+
+export const createS2VSubject = async (name: string, image: File): Promise<S2VSubject> => {
+  const form = new FormData();
+  form.append('name', name);
+  form.append('image', image);
+  const res = await chattyApi.post<S2VSubject>('/api/chatty/s2v-subjects', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return res.data;
+};
+
+export const deleteS2VSubject = async (id: string): Promise<void> => {
+  await chattyApi.delete(`/api/chatty/s2v-subjects/${id}`);
+};
+
 // ── UI Taste Auditor ─────────────────────────────────────────────────────────
 export type AuditSeverity = 'critical' | 'warning' | 'info';
 

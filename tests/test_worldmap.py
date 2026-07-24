@@ -17,8 +17,10 @@ import chatty_web_server as server
 from src.managers.worldmap import REGISTRY, REGISTRY_BY_KEY, WorldMapClient
 from src.managers.worldmap.client import _subst
 from src.managers.worldmap.model import ms_to_iso, polygon_centroid
+from src.managers.worldmap.radar import build_radar
 from src.managers.worldmap.registry import (
     GROUPS,
+    make_openuv_parser,
     parse_acled,
     parse_eonet,
     parse_firms,
@@ -175,6 +177,67 @@ def test_launches_layer_has_longer_cache_ttl():
     assert REGISTRY_BY_KEY["launches"].cache_ttl == 900
 
 
+# ── radar (raster overlay) ───────────────────────────────────────────────────
+
+def test_build_radar_makes_tile_template():
+    catalog = {"host": "https://tilecache.rainviewer.com",
+               "radar": {"past": [{"time": 1, "path": "/v2/radar/aaa"},
+                                  {"time": 2, "path": "/v2/radar/bbb"}],
+                         "nowcast": [{"time": 3, "path": "/v2/radar/ccc"}]}}
+    r = build_radar(catalog)
+    assert r["tile_url"] == "https://tilecache.rainviewer.com/v2/radar/bbb/256/{z}/{x}/{y}/2/1_1.png"
+    assert len(r["frames"]) == 3  # past + nowcast
+    assert r["updated_at"] == 2
+
+
+def test_build_radar_none_without_frames():
+    assert build_radar({"host": "h", "radar": {"past": []}}) is None
+
+
+def test_radar_layer_is_raster_kind():
+    radar = REGISTRY_BY_KEY["radar"]
+    assert radar.kind == "raster"
+    assert radar.adapters == []
+    assert radar.to_public()["kind"] == "raster"
+
+
+def test_features_route_skips_raster_layers(client):
+    with patch("src.web.routers.worldmap._client", WorldMapClient(mock=True)):
+        resp = client.get("/api/chatty/worldmap/features?layers=earthquakes,radar", headers=_headers())
+    # radar is raster → excluded from the point-features response entirely
+    assert set(resp.json()["layers"]) == {"earthquakes"}
+
+
+def test_radar_route_mock(client):
+    import src.web.routers.worldmap as wm
+    with patch.object(wm.config, "WORLDMAP_MOCK", True):
+        resp = client.get("/api/chatty/worldmap/radar", headers=_headers())
+    assert resp.status_code == 200
+    assert resp.json() == {"tile_url": None, "mock": True}
+
+
+# ── OpenUV (per-city, key-gated) ─────────────────────────────────────────────
+
+def test_make_openuv_parser_unwraps_result_and_stamps_coords():
+    parse = make_openuv_parser("Dubai", 25.2, 55.27)
+    # OpenUV nests fields under "result"
+    feats = parse({"result": {"uv": 7.12, "uv_max": 9.5, "uv_time": "2026-07-24T10:00:00Z", "ozone": 290}}, "uv_index")
+    assert len(feats) == 1
+    f = feats[0]
+    assert f.lat == 25.2 and f.lon == 55.27
+    assert f.title == "Dubai — UV 7.1"
+    assert f.severity == pytest.approx(7.12 / 12.0)
+    assert f.meta["uv"] == 7.12
+    assert f.summary == "Peak today 9.5"
+
+
+def test_uv_layer_key_gated_and_cached():
+    uv = REGISTRY_BY_KEY["uv_index"]
+    assert uv.cache_ttl == 21600
+    assert all(a.requires_env == ("OPENUV_KEY",) for a in uv.adapters)
+    assert all(a.headers.get("x-access-token") == "{OPENUV_KEY}" for a in uv.adapters)
+
+
 def test_parse_acled_uses_fatalities_for_severity():
     raw = {"data": [{"event_id_cnty": "SYR1", "latitude": "34.8", "longitude": "38.9",
                      "event_type": "Battle", "fatalities": "25", "event_date": "2026-07-20",
@@ -199,7 +262,7 @@ def test_registry_keys_unique_and_valid():
     assert len(keys) == len(set(keys))
     for layer in REGISTRY:
         assert layer.group in GROUPS
-        assert layer.adapters
+        assert layer.adapters or layer.kind == "raster"  # raster overlays have no point adapters
         assert layer.color.startswith("#") and len(layer.color) == 7
 
 
@@ -308,7 +371,7 @@ def test_layers_route_returns_registry(client):
     assert resp.status_code == 200
     layers = resp.json()["layers"]
     assert len(layers) == len(REGISTRY)
-    assert {"key", "label", "group", "color", "default_on"} == set(layers[0])
+    assert {"key", "label", "group", "color", "default_on", "kind"} == set(layers[0])
 
 
 def test_health_route(client):

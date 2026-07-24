@@ -58,6 +58,7 @@ class LayerDef:
     default_on: bool
     adapters: list
     cache_ttl: Optional[int] = None  # per-layer override (for rate-limited sources)
+    kind: str = "points"  # "points" (deck.gl markers) | "raster" (map tile overlay, e.g. radar)
 
     def to_public(self) -> dict:
         return {
@@ -66,6 +67,7 @@ class LayerDef:
             "group": self.group,
             "color": self.color,
             "default_on": self.default_on,
+            "kind": self.kind,
         }
 
 
@@ -242,6 +244,29 @@ def parse_gdacs(raw: Any, layer: str) -> list:
     return out
 
 
+def make_openuv_parser(city: str, lat: float, lon: float) -> Parser:
+    """OpenUV returns UV for one point (no coords in the body), so each city gets
+    a parser closure that stamps the response onto that city's location."""
+    def _parse(raw: Any, layer: str) -> list:
+        if not isinstance(raw, dict):
+            return []
+        data = raw.get("result") if isinstance(raw.get("result"), dict) else raw  # OpenUV nests under "result"
+        uv = _num(data.get("uv"))
+        if uv is None:
+            return []
+        uv_max = _num(data.get("uv_max"))
+        return [MapFeature(
+            id=f"uv:{city}", layer=layer, lat=lat, lon=lon,
+            title=f"{city} — UV {uv:.1f}",  # current UV (0 at night — an accurate day/night gradient)
+            severity=clamp01(uv / 12.0),  # UV 11+ is "extreme"
+            ts=data.get("uv_time"),
+            summary=(f"Peak today {uv_max:.1f}" if uv_max is not None else None),
+            meta={"uv": round(uv, 2), "uvMax": uv_max, "ozone": data.get("ozone")},
+            sources=[{"title": "OpenUV", "url": "https://www.openuv.io/"}],
+        )]
+    return _parse
+
+
 def parse_launches(raw: Any, layer: str) -> list:
     """Launch Library 2 upcoming launches → points at each launch pad."""
     out = []
@@ -317,6 +342,24 @@ ACLED = "https://api.acleddata.com/acled/read"
 GDACS = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP"
 ISS = "https://api.wheretheiss.at/v1/satellites/25544"
 LAUNCHES = "https://ll.thespacedevs.com/2.2.0/launch/upcoming/"
+OPENUV = "https://api.openuv.io/api/v1/uv"
+
+# OpenUV is a point-query API with a tight free quota (~50 req/day), so the UV
+# layer samples a spread of major cities rather than a grid. Long cache + off by
+# default keeps it well under quota.
+_UV_CITIES = [
+    ("Sydney", -33.87, 151.21), ("Singapore", 1.35, 103.82), ("Nairobi", -1.29, 36.82),
+    ("Dubai", 25.20, 55.27), ("Los Angeles", 34.05, -118.24), ("Mexico City", 19.43, -99.13),
+    ("São Paulo", -23.55, -46.63), ("Madrid", 40.42, -3.70),
+]
+
+
+def _uv_adapters() -> list:
+    return [SourceAdapter(url=OPENUV, parse=make_openuv_parser(city, lat, lon),
+                          params={"lat": lat, "lng": lon},
+                          headers={"x-access-token": "{OPENUV_KEY}"},
+                          requires_env=("OPENUV_KEY",))
+            for city, lat, lon in _UV_CITIES]
 
 
 def _eonet(category: str) -> SourceAdapter:
@@ -354,6 +397,10 @@ REGISTRY: list[LayerDef] = [
              [SourceAdapter(url=WAQI, parse=parse_waqi,
                             params={"token": "{WAQI_TOKEN}", "latlng": "-70,-180,70,180"},
                             requires_env=("WAQI_TOKEN",))]),
+    LayerDef("radar", "Precipitation radar", "climate", "#5aa0c8", False,
+             [], kind="raster"),  # rendered as a MapLibre raster overlay, see routers/worldmap.py /radar
+    LayerDef("uv_index", "UV index (cities)", "climate", "#e0a52e", False,
+             _uv_adapters(), cache_ttl=21600),  # 6h — OpenUV free quota ~50/day
     # ── Conflict ─────────────────────────────────────────────────────────────
     LayerDef("conflict", "Conflict events (ACLED)", "conflict", "#e2705a", True,
              [SourceAdapter(url=ACLED, parse=parse_acled,

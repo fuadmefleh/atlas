@@ -1687,6 +1687,14 @@ export interface WorldLayerDef {
   group: WorldLayerGroup;
   color: string;
   default_on: boolean;
+  kind: 'points' | 'raster';
+}
+
+export interface RadarInfo {
+  tile_url: string | null;
+  updated_at?: string;
+  frames?: string[];
+  mock?: boolean;
 }
 
 export interface WorldMapFeature {
@@ -1728,6 +1736,11 @@ export const fetchWorldMapFeatures = async (
 ): Promise<WorldMapFeaturesResponse> => {
   const params = layerKeys && layerKeys.length ? { layers: layerKeys.join(',') } : undefined;
   const res = await chattyApi.get<WorldMapFeaturesResponse>(`${WM}/features`, { params });
+  return res.data;
+};
+
+export const fetchRadar = async (): Promise<RadarInfo> => {
+  const res = await chattyApi.get<RadarInfo>(`${WM}/radar`);
   return res.data;
 };
 

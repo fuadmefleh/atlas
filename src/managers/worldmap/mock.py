@@ -76,6 +76,11 @@ _MOCK: dict[str, list[MapFeature]] = {
         _f("launches", "1", 25.997, -97.158, "Starship | Flight 13", summary="SpaceX · Go", meta={"provider": "SpaceX", "status": "Go"}),
         _f("launches", "2", 34.632, -120.611, "Falcon 9 | Starlink", summary="SpaceX · Go", meta={"provider": "SpaceX", "status": "Go"}),
     ],
+    "uv_index": [
+        _f("uv_index", "1", -33.87, 151.21, "Sydney — UV 9.2", 0.77, "Peak today 11.0", meta={"uv": 9.2}),
+        _f("uv_index", "2", 25.20, 55.27, "Dubai — UV 7.1", 0.59, meta={"uv": 7.1}),
+        _f("uv_index", "3", 51.51, -0.13, "London — UV 2.3", 0.19, meta={"uv": 2.3}),
+    ],
 }
 
 

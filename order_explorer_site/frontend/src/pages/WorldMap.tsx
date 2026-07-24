@@ -12,6 +12,7 @@ maplibregl.setWorkerUrl('/maplibre/maplibre-gl-worker.mjs');
 import {
   fetchWorldMapLayers,
   fetchWorldMapFeatures,
+  fetchRadar,
   type WorldLayerDef,
   type WorldMapFeature,
   type WorldLayerStatus,
@@ -202,6 +203,57 @@ const WorldMap: React.FC = () => {
     });
     overlayRef.current.setProps({ layers: [scatter] });
   }, [features, activeKeys, colorByLayer, layers.length]);
+
+  // ── Precipitation radar (kind:'raster' layer → MapLibre raster overlay) ─────
+  // Raster layers aren't deck.gl points; a raster source/layer is added directly
+  // to the map, fed by the /radar tile-URL, and refreshed as frames advance.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const wantRadar = layers.some((l) => l.kind === 'raster' && activeKeys.has(l.key));
+    let cancelled = false;
+    let refreshId: number | undefined;
+
+    const applyTiles = (tileUrl: string) => {
+      const m = mapRef.current;
+      if (!m) return;
+      const src = m.getSource('wm-radar') as maplibregl.RasterTileSource | undefined;
+      if (src) {
+        src.setTiles([tileUrl]);
+      } else {
+        m.addSource('wm-radar', { type: 'raster', tiles: [tileUrl], tileSize: 256 });
+        m.addLayer({ id: 'wm-radar', type: 'raster', source: 'wm-radar', paint: { 'raster-opacity': 0.6 } });
+      }
+    };
+
+    const ensure = async () => {
+      const info = await fetchRadar().catch(() => null);
+      if (cancelled || !info?.tile_url) return;
+      const run = () => applyTiles(info.tile_url!);
+      if (map.isStyleLoaded()) run(); else map.once('load', run);
+    };
+
+    const removeRadar = () => {
+      const m = mapRef.current;
+      if (!m) return;
+      if (m.getLayer('wm-radar')) m.removeLayer('wm-radar');
+      if (m.getSource('wm-radar')) m.removeSource('wm-radar');
+    };
+
+    if (wantRadar) {
+      ensure();
+      refreshId = window.setInterval(ensure, 5 * 60 * 1000);
+      map.on('styledata', ensure); // a theme-driven setStyle drops custom layers — re-add
+    } else {
+      removeRadar();
+    }
+
+    return () => {
+      cancelled = true;
+      if (refreshId) window.clearInterval(refreshId);
+      map.off('styledata', ensure);
+    };
+  }, [activeKeys, layers]);
 
   const toggle = useCallback((key: string) => {
     setActiveKeys((prev) => {

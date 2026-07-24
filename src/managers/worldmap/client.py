@@ -79,7 +79,8 @@ class WorldMapClient:
 
         url = _subst(adapter.url)
         params = {k: _subst(v) for k, v in adapter.params.items()}
-        async with httpx.AsyncClient(timeout=self._timeout, headers=adapter.headers or {},
+        headers = {k: _subst(v) for k, v in (adapter.headers or {}).items()}
+        async with httpx.AsyncClient(timeout=self._timeout, headers=headers,
                                      follow_redirects=True) as client:
             resp = await client.get(url, params=params)
             resp.raise_for_status()

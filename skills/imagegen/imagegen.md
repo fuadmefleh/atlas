@@ -39,9 +39,11 @@ FLUX.2 needs the whole 48 GB A6000, but a resident `llama-server` (Qwen3-27B)
 permanently holds ~26 GB. So `imagegen_api.ensure_comfy_up()` calls the launcher
 with `{"exclusive_gpu": true}`, which **stops the `llama-server` systemd --user
 unit** to free the VRAM before starting ComfyUI, and **restarts it** when the
-idle reaper stops ComfyUI. Cost: ~10–30 s of Qwen chat downtime per image
-session while the 27B reloads. S2V does NOT send `exclusive_gpu` and is
-unchanged. See [[s2v-talking-video]] and `deploy/manchubox/`.
+idle reaper stops ComfyUI. To get Qwen back ASAP, paused sessions use a short
+idle (`IMAGEGEN_IDLE_TIMEOUT`, default 15 s, reaper ticks every 5 s) instead of
+S2V's 600 s — Qwen returns ~25–30 s after the last image job (15 s grace + ~12 s
+27B reload). S2V does NOT send `exclusive_gpu` and is unchanged. See
+[[s2v-talking-video]] and `deploy/manchubox/`.
 
 ## Constraints / gotchas
 

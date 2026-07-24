@@ -141,6 +141,35 @@ def test_overlapping_exclusive_jobs_resume_once(client):
     assert state["llama_start"] == 1  # resumed exactly once
 
 
+def test_exclusive_session_reaps_fast_after_short_idle(client):
+    c, state = client
+    c.post("/ensure-up", json={"exclusive_gpu": True})
+    # Just past the short exclusive idle, but far below the long S2V idle.
+    launcher.STATE.last_used = 100.0
+    launcher._reap_if_idle(now=100.0 + launcher.EXCLUSIVE_IDLE_TIMEOUT + 1)
+    assert state["stopped"] == 1
+    assert state["llama_start"] == 1  # Qwen restored promptly
+
+
+def test_exclusive_session_not_reaped_before_short_idle(client):
+    c, state = client
+    c.post("/ensure-up", json={"exclusive_gpu": True})
+    launcher.STATE.last_used = 100.0
+    launcher._reap_if_idle(now=100.0 + launcher.EXCLUSIVE_IDLE_TIMEOUT - 1)
+    assert state["stopped"] == 0     # still within the grace window
+    assert state["llama_start"] == 0
+
+
+def test_non_exclusive_keeps_long_idle(client):
+    c, state = client
+    c.post("/ensure-up")             # S2V-style, llama not paused
+    # Well past the short exclusive idle but below the long S2V idle: must NOT reap.
+    launcher.STATE.last_used = 100.0
+    launcher._reap_if_idle(now=100.0 + launcher.EXCLUSIVE_IDLE_TIMEOUT + 50)
+    assert state["stopped"] == 0
+    assert launcher.STATE.running is True
+
+
 def test_reaper_resumes_llama_if_comfy_died_midjob(client):
     c, state = client
     c.post("/ensure-up", json={"exclusive_gpu": True})

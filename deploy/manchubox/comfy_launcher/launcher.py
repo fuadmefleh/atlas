@@ -27,6 +27,13 @@ COMFY_EXTRA_ARGS = os.environ.get("COMFY_EXTRA_ARGS", "--reserve-vram 12").split
 IDLE_TIMEOUT = int(os.environ.get("S2V_IDLE_TIMEOUT", "600"))  # seconds
 READY_TIMEOUT = int(os.environ.get("COMFY_READY_TIMEOUT", "300"))
 REAP_INTERVAL = 30
+# While llama-server is paused for an exclusive image job, ComfyUI holds the
+# WHOLE GPU and Qwen chat is DOWN — so release it fast once the job finishes
+# (short idle) instead of waiting out the long S2V idle above. Back-to-back
+# image jobs submitted within this window still reuse the warm ComfyUI. The
+# reaper also ticks faster during these sessions so llama comes back promptly.
+EXCLUSIVE_IDLE_TIMEOUT = int(os.environ.get("IMAGEGEN_IDLE_TIMEOUT", "15"))
+EXCLUSIVE_REAP_INTERVAL = 5
 
 # The resident Qwen3 llama-server permanently holds ~26 GB of the A6000's 48 GB.
 # FLUX.2 image jobs need the full GPU, so an /ensure-up with exclusive_gpu=true
@@ -70,7 +77,10 @@ async def _lifespan(app: FastAPI):
 
     async def loop() -> None:
         while True:
-            await asyncio.sleep(REAP_INTERVAL)
+            # Tick fast while an exclusive image session holds the GPU so llama
+            # is restored quickly; fall back to the slow tick otherwise.
+            await asyncio.sleep(
+                EXCLUSIVE_REAP_INTERVAL if STATE.llama_paused else REAP_INTERVAL)
             _reap_if_idle()
 
     task = asyncio.create_task(loop())
@@ -244,7 +254,10 @@ def _reap_if_idle(now: float | None = None) -> None:
     if _comfy_busy():
         STATE.last_used = now
         return
-    if STATE.last_used is not None and (now - STATE.last_used) > IDLE_TIMEOUT:
+    # A paused (image) session releases the GPU fast; everything else keeps the
+    # long S2V idle so a warm ComfyUI is reused across nearby jobs.
+    idle_timeout = EXCLUSIVE_IDLE_TIMEOUT if STATE.llama_paused else IDLE_TIMEOUT
+    if STATE.last_used is not None and (now - STATE.last_used) > idle_timeout:
         _stop_comfy_process()
         STATE.running = False
         STATE.pid = None

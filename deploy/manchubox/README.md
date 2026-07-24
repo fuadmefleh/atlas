@@ -146,8 +146,15 @@ can free it for a job:
   resume once; a launcher restart with ComfyUI dead but llama stopped self-heals.
 - **S2V jobs omit `exclusive_gpu` and are unchanged** (they still share the GPU
   with llama). `/status` now reports `llama_paused`.
+- **Fast release.** While llama is paused, ComfyUI is reaped after a short idle
+  (`IMAGEGEN_IDLE_TIMEOUT`, default **15 s**) — not the long S2V idle (600 s) —
+  and the reaper ticks every 5 s, so Qwen comes back promptly. Back-to-back
+  image jobs within the 15 s window still reuse the warm ComfyUI.
 
-Cost: ~10–30 s of Qwen chat downtime per image session while the 27B reloads.
+Cost: Qwen chat is down ~25–30 s after the *last* image job — 15 s idle grace
+plus the ~12 s the 27B takes to reload. Raise `IMAGEGEN_IDLE_TIMEOUT` to keep
+ComfyUI warm longer (at the cost of Qwen staying down); lower it toward 0 to
+release even faster.
 
 Install:
 ```bash

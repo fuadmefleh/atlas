@@ -1,0 +1,125 @@
+"""comfy-launcher: tiny always-on daemon that starts ComfyUI on demand and
+stops it when idle, so the RTX A6000's VRAM is free when nothing needs it.
+
+Runs on manchubox on :8189. Atlas calls POST /ensure-up before submitting a
+WAN 2.2 S2V job to ComfyUI on :8188.
+"""
+import asyncio
+import os
+import signal
+import subprocess
+import time
+import urllib.request
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+from fastapi import FastAPI
+
+COMFY_DIR = os.environ.get("COMFY_DIR", os.path.expanduser("~/comfy/ComfyUI"))
+COMFY_PY = os.environ.get("COMFY_PY", os.path.expanduser("~/comfy/venv/bin/python"))
+COMFY_PORT = int(os.environ.get("COMFY_PORT", "8188"))
+IDLE_TIMEOUT = int(os.environ.get("S2V_IDLE_TIMEOUT", "600"))  # seconds
+READY_TIMEOUT = int(os.environ.get("COMFY_READY_TIMEOUT", "300"))
+REAP_INTERVAL = 30
+
+
+@dataclass
+class _State:
+    running: bool = False
+    pid: int | None = None
+    last_used: float | None = None
+
+    def reset(self) -> None:
+        self.running = False
+        self.pid = None
+        self.last_used = None
+
+
+STATE = _State()
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    async def loop() -> None:
+        while True:
+            await asyncio.sleep(REAP_INTERVAL)
+            _reap_if_idle()
+
+    task = asyncio.create_task(loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="comfy-launcher", lifespan=_lifespan)
+
+
+def _comfy_responds() -> bool:
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{COMFY_PORT}/system_stats", timeout=2
+        ) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _start_comfy_process() -> int:
+    proc = subprocess.Popen(
+        [COMFY_PY, os.path.join(COMFY_DIR, "main.py"),
+         "--listen", "0.0.0.0", "--port", str(COMFY_PORT)],
+        cwd=COMFY_DIR,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return proc.pid
+
+
+def _stop_comfy_process() -> None:
+    if STATE.pid:
+        try:
+            os.killpg(os.getpgid(STATE.pid), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+@app.post("/ensure-up")
+def ensure_up() -> dict:
+    STATE.last_used = time.time()
+    if STATE.running and _comfy_responds():
+        return {"ready": True}
+    if not STATE.running:
+        STATE.pid = _start_comfy_process()
+        STATE.running = True
+    deadline = time.time() + READY_TIMEOUT
+    while time.time() < deadline:
+        if _comfy_responds():
+            return {"ready": True}
+        time.sleep(2)
+    return {"ready": False, "error": "ComfyUI did not become ready in time"}
+
+
+@app.get("/status")
+def status() -> dict:
+    last = STATE.last_used
+    return {
+        "running": STATE.running,
+        "pid": STATE.pid,
+        "last_used": (
+            time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(last)) if last else None
+        ),
+    }
+
+
+def _reap_if_idle(now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    if (
+        STATE.running
+        and STATE.last_used is not None
+        and (now - STATE.last_used) > IDLE_TIMEOUT
+    ):
+        _stop_comfy_process()
+        STATE.running = False
+        STATE.pid = None

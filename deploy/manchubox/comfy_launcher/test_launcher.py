@@ -1,0 +1,62 @@
+import importlib.util
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+_spec = importlib.util.spec_from_file_location(
+    "launcher", Path(__file__).parent / "launcher.py"
+)
+launcher = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(launcher)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    state = {"started": 0, "stopped": 0}
+
+    def fake_start():
+        state["started"] += 1
+        return 4242  # fake pid
+
+    def fake_stop():
+        state["stopped"] += 1
+
+    monkeypatch.setattr(launcher, "_start_comfy_process", fake_start)
+    monkeypatch.setattr(launcher, "_stop_comfy_process", fake_stop)
+    monkeypatch.setattr(launcher, "_comfy_responds", lambda: True)
+    launcher.STATE.reset()
+    return TestClient(launcher.app), state
+
+
+def test_ensure_up_starts_when_down(client):
+    c, state = client
+    r = c.post("/ensure-up")
+    assert r.status_code == 200
+    assert r.json() == {"ready": True}
+    assert state["started"] == 1
+
+
+def test_ensure_up_noop_when_already_running(client):
+    c, state = client
+    c.post("/ensure-up")
+    c.post("/ensure-up")
+    assert state["started"] == 1  # not restarted
+
+
+def test_status_reports_running(client):
+    c, _ = client
+    c.post("/ensure-up")
+    body = c.get("/status").json()
+    assert body["running"] is True
+    assert body["pid"] == 4242
+
+
+def test_idle_reaper_stops_after_timeout(client, monkeypatch):
+    c, state = client
+    c.post("/ensure-up")
+    # Force last_used far in the past, then run one reaper pass.
+    launcher.STATE.last_used = 0.0
+    launcher._reap_if_idle(now=launcher.IDLE_TIMEOUT + 100)
+    assert state["stopped"] == 1
+    assert launcher.STATE.running is False

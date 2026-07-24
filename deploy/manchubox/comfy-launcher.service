@@ -1,0 +1,15 @@
+[Unit]
+Description=comfy-launcher (on-demand ComfyUI for WAN 2.2 S2V)
+After=network.target
+
+[Service]
+Type=simple
+Environment=COMFY_DIR=%h/comfy/ComfyUI
+Environment=COMFY_PY=%h/comfy/venv/bin/python
+Environment=S2V_IDLE_TIMEOUT=600
+ExecStart=%h/comfy/venv/bin/python -m uvicorn launcher:app --host 0.0.0.0 --port 8189
+WorkingDirectory=%h/comfy/comfy_launcher
+Restart=always
+
+[Install]
+WantedBy=default.target

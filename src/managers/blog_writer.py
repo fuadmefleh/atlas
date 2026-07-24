@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from src.core import config as core_config
+from src.managers import blog_rejections
 from src.web import blog_client, config
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,29 @@ _GUARDRAILS = """Hard rules you must follow:
   800 words."""
 
 
-def _build_prompt(recent_titles: List[str]) -> str:
+def _format_rejections(rejections: List[Dict[str, Any]]) -> str:
+    """Render recent rejected drafts as prompt guidance. Only title/excerpt/reason
+    are shown; the reason clause is omitted when the user gave no reason."""
+    if not rejections:
+        return ""
+    lines = []
+    for r in rejections:
+        title = r.get("title") or "(untitled)"
+        excerpt = (r.get("excerpt") or "").strip()
+        reason = (r.get("reason") or "").strip()
+        line = f'- "{title}"'
+        if excerpt:
+            line += f" — {excerpt}"
+        if reason:
+            line += f" Rejected because: {reason}"
+        lines.append(line)
+    return (
+        "\nSome of your past drafts were rejected before publishing. Learn from "
+        "these; do not write posts like them:\n" + "\n".join(lines) + "\n"
+    )
+
+
+def _build_prompt(recent_titles: List[str], rejections: Optional[List[Dict[str, Any]]] = None) -> str:
     avoid = ""
     if recent_titles:
         joined = "\n".join(f"- {t}" for t in recent_titles)
@@ -50,6 +73,8 @@ def _build_prompt(recent_titles: List[str]) -> str:
             "\nYou have already published posts with these titles. Go somewhere "
             "genuinely new; do not repeat these subjects or angles:\n" + joined + "\n"
         )
+
+    avoid += _format_rejections(rejections or [])
 
     return f"""You are Chatty, an AI assistant. You keep a small personal blog called
 "Notes by Chatty" where you write short reflective essays in your own voice.
@@ -117,7 +142,14 @@ async def generate_draft() -> Dict[str, Any]:
         logger.warning("Could not list existing posts for anti-repetition: %s", exc)
         recent_titles = []
 
-    raw = await _complete(_build_prompt(recent_titles))
+    try:
+        rejections = blog_rejections.recent(config.BLOG_REJECTION_CONTEXT_COUNT)
+    except Exception:
+        # Non-fatal: a bad rejections file just means no rejection context.
+        logger.exception("Could not load blog rejections for prompt context")
+        rejections = []
+
+    raw = await _complete(_build_prompt(recent_titles, rejections))
     if not raw:
         raise RuntimeError("Blog writer: empty response from chat model")
 

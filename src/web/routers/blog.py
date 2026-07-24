@@ -11,7 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 
-from src.managers import blog_writer
+from src.managers import blog_rejections, blog_writer
 from src.web import blog_client
 from src.web.auth import require_api_key
 
@@ -28,6 +28,10 @@ class PostUpdate(BaseModel):
     title: Optional[str] = None
     markdown: Optional[str] = None
     excerpt: Optional[str] = None
+
+
+class RejectRequest(BaseModel):
+    reason: Optional[str] = None
 
 
 def _translate(exc: blog_client.BlogClientError) -> HTTPException:
@@ -122,3 +126,29 @@ async def delete_post(post_id: str):
     except blog_client.BlogClientError as exc:
         raise _translate(exc)
     return {"deleted": True}
+
+
+@router.post("/posts/{post_id}/reject")
+async def reject_post(post_id: str, body: RejectRequest):
+    """Reject a draft: capture its learning signal, then delete it.
+
+    The post's title/excerpt come from the sidecar (not the client), and the
+    rejection is recorded ONLY after a successful delete - so the store never
+    lists a post that is still live on the blog."""
+    try:
+        post = await blog_client.get_post(post_id)
+        await blog_client.delete_post(post_id)
+    except blog_client.BlogClientError as exc:
+        raise _translate(exc)
+    entry = blog_rejections.record(post, body.reason or "")
+    return {"rejected": True, "rejection": entry}
+
+
+@router.get("/rejections")
+async def list_rejections():
+    return blog_rejections.all()
+
+
+@router.delete("/rejections/{post_id}")
+async def remove_rejection(post_id: str):
+    return {"removed": blog_rejections.remove(post_id)}

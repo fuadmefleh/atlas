@@ -1399,6 +1399,29 @@ export const deleteBlogPost = async (id: string): Promise<void> => {
   await chattyApi.delete(`/api/chatty/blog/posts/${id}`);
 };
 
+// Rejecting a draft captures its learning signal (title/excerpt + optional
+// reason) before deleting it, so future drafts drift away from what you reject.
+export interface BlogRejection {
+  id: string;
+  title: string;
+  excerpt: string;
+  reason: string;
+  rejected_at: string;
+}
+
+export const rejectBlogPost = async (id: string, reason: string): Promise<void> => {
+  await chattyApi.post(`/api/chatty/blog/posts/${id}/reject`, { reason });
+};
+
+export const fetchBlogRejections = async (): Promise<BlogRejection[]> => {
+  const res = await chattyApi.get<BlogRejection[]>('/api/chatty/blog/rejections');
+  return res.data;
+};
+
+export const removeBlogRejection = async (id: string): Promise<void> => {
+  await chattyApi.delete(`/api/chatty/blog/rejections/${id}`);
+};
+
 // ── LinkedIn post writer ("Posts by Atlas") ─────────────────────────────────
 // Copy-paste only: Atlas learns the user's voice, suggests ideas, and drafts
 // posts. Nothing here touches LinkedIn's API.

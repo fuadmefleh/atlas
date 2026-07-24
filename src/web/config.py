@@ -27,6 +27,11 @@ BLOG_API_URL = os.getenv("BLOG_API_URL", "http://127.0.0.1:3210")
 BLOG_API_TOKEN = os.getenv("AGENT_API_TOKEN", "")
 BLOG_WRITE_INTERVAL_HOURS = int(os.getenv("BLOG_WRITE_INTERVAL_HOURS", "72"))  # ~every 3 days
 BLOG_STATE_FILE = PROJECT_ROOT / "data" / "blog_state.json"
+# Rejected drafts are deleted from the sidecar, so their learning signal (title,
+# excerpt, optional reason) is persisted here and fed back into generation.
+BLOG_REJECTIONS_FILE = PROJECT_ROOT / "data" / "blog_rejections.json"
+# How many recent rejections get injected into the generation prompt.
+BLOG_REJECTION_CONTEXT_COUNT = int(os.getenv("BLOG_REJECTION_CONTEXT_COUNT", "10"))
 
 # ── LinkedIn post writer ("Posts by Atlas") ─────────────────────────────────
 # A copy-paste-only assistant: Atlas learns the user's voice from pasted example

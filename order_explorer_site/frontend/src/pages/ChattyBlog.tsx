@@ -7,9 +7,12 @@ import {
   updateBlogPost,
   publishBlogPost,
   unpublishBlogPost,
-  deleteBlogPost,
+  rejectBlogPost,
+  fetchBlogRejections,
+  removeBlogRejection,
   type ChattyBlogPost,
   type BlogGenerationStatus,
+  type BlogRejection,
 } from '../chattyApi';
 import PageHeader from '../components/ui/PageHeader';
 import Card from '../components/ui/Card';
@@ -54,6 +57,8 @@ const ChattyBlog: React.FC = () => {
   const [expandedHtml, setExpandedHtml] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [edit, setEdit] = useState<EditState | null>(null);
+  const [rejections, setRejections] = useState<BlogRejection[]>([]);
+  const [showRejections, setShowRejections] = useState(false);
   const pollRef = useRef<number | null>(null);
 
   const loadPosts = useCallback(async () => {
@@ -74,10 +79,19 @@ const ChattyBlog: React.FC = () => {
     }
   }, []);
 
+  const loadRejections = useCallback(async () => {
+    try {
+      setRejections(await fetchBlogRejections());
+    } catch {
+      /* rejection history is best-effort */
+    }
+  }, []);
+
   useEffect(() => {
     void loadPosts();
     void loadStatus();
-  }, [loadPosts, loadStatus]);
+    void loadRejections();
+  }, [loadPosts, loadStatus, loadRejections]);
 
   // While a generation is in flight, poll status; when it settles, refresh the
   // list so the new draft appears (or the error surfaces).
@@ -189,16 +203,32 @@ const ChattyBlog: React.FC = () => {
   };
 
   const onReject = async (post: ChattyBlogPost) => {
-    if (!window.confirm(`Delete "${post.title}"? This cannot be undone.`)) return;
+    // null = cancelled (do nothing); "" = rejected without a reason (still learns
+    // from the post itself). The reason is the strongest signal, so we ask.
+    const reason = window.prompt(
+      `Reject "${post.title}"? It will be deleted.\n\nOptionally, why not? (Atlas learns from this to write better drafts.)`,
+      '',
+    );
+    if (reason === null) return;
     setBusyId(post.id);
     try {
-      await deleteBlogPost(post.id);
-      showToast('Draft rejected', 'amber');
-      await loadPosts();
+      await rejectBlogPost(post.id, reason.trim());
+      showToast('Draft rejected — Atlas will learn from it', 'amber');
+      await Promise.all([loadPosts(), loadRejections()]);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Delete failed', 'red');
+      showToast(err instanceof Error ? err.message : 'Reject failed', 'red');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const onRemoveRejection = async (rej: BlogRejection) => {
+    try {
+      await removeBlogRejection(rej.id);
+      showToast('Removed from what Atlas learns from', 'signal');
+      await loadRejections();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove', 'red');
     }
   };
 
@@ -386,6 +416,46 @@ const ChattyBlog: React.FC = () => {
             <EmptyState title="Nothing published yet" description="Approved posts show up here." />
           ) : (
             published.map(renderCard)
+          )}
+
+          {rejections.length > 0 && (
+            <div className="mt-8">
+              <button
+                onClick={() => setShowRejections((v) => !v)}
+                className="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-muted"
+              >
+                <span>{showRejections ? '▾' : '▸'}</span>
+                Learning from rejections ({rejections.length})
+              </button>
+              {showRejections && (
+                <Card>
+                  <p className="mb-3 text-xs leading-relaxed text-muted">
+                    Atlas is steered away from these when writing new drafts. Remove any you
+                    rejected in haste so it stops influencing future posts.
+                  </p>
+                  <ul className="flex flex-col divide-y divide-line">
+                    {rejections.map((rej) => (
+                      <li key={rej.id} className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-ink">{rej.title || '(untitled)'}</p>
+                          <p className="mt-0.5 text-sm leading-relaxed text-ink-dim">
+                            {rej.reason ? rej.reason : <span className="italic text-muted">No reason given</span>}
+                          </p>
+                          <p className="mt-1 text-xs text-muted">{formatDate(rej.rejected_at)}</p>
+                        </div>
+                        <button
+                          onClick={() => onRemoveRejection(rej)}
+                          title="Remove from what Atlas learns from"
+                          className="shrink-0 rounded-lg border border-line px-2 py-1 text-xs font-medium text-ink-dim hover:text-alert-red"
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
+            </div>
           )}
         </>
       )}

@@ -6,7 +6,6 @@ server can serve it (same /api/chatty/chat-media/ path used by image
 generation).
 """
 import asyncio
-import os
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -120,9 +119,9 @@ async def generate_video(
     filename = f"{uuid.uuid4()}.mp4"
     await asyncio.to_thread((_chat_uploads_dir() / filename).write_bytes, video_bytes)
 
-    # Build the service URL (same auth path as chat-media endpoint)
-    api_key_param = os.getenv("CHATTY_WEB_API_KEY", "changeme")
-    url = f"/api/chatty/chat-media/{filename}?api_key={api_key_param}"
+    # Build the service URL (bare path — the frontend's chatMediaUrl()
+    # appends the ?api_key=<storedKey> query param itself)
+    url = f"/api/chatty/chat-media/{filename}"
 
     return {
         "success": True,

@@ -224,7 +224,7 @@ def test_delete_video_job_not_found(client, api_key):
 @patch("src.web.routers.video_production._video_api")
 def test_create_video_job_generates_success(mock_video_api, client, api_key):
     """Verify that creating a job triggers generation and updates status on success."""
-    mock_video_api.generate_video = AsyncMock(return_value={"success": True, "url": "/api/chatty/chat-media/test.mp4?api_key=abc"})
+    mock_video_api.generate_video = AsyncMock(return_value={"success": True, "url": "/api/chatty/chat-media/test.mp4"})
     resp = client.post(
         "/api/chatty/video-jobs",
         json={"prompt": "generation test"},

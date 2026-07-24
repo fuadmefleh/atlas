@@ -126,12 +126,14 @@ async def test_generate_video_happy_path(monkeypatch):
 
     assert result["success"] is True
     assert result["url"].startswith("/api/chatty/chat-media/")
-    assert "api_key=" in result["url"]
+    # Bare path only — the frontend's chatMediaUrl() appends ?api_key=<key>
+    # itself. Embedding it here would produce a doubled query string.
+    assert "api_key=" not in result["url"]
     assert result["duration_seconds"] == 4
     assert result["resolution"] == "auto"
 
     # Verify the file was written
-    filename = result["url"].split("/")[-1].split("?")[0]
+    filename = result["url"].split("/")[-1]
     stored = _video_api._chat_uploads_dir() / filename
     assert stored.read_bytes() == b"fake-mp4-bytes"
 

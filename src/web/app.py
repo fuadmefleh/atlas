@@ -26,6 +26,7 @@ from src.web.routers import (
     png_stamp,
     reminders,
     requests as requests_router,
+    s2v,
     sessions,
     system,
     taste_audit,
@@ -70,7 +71,7 @@ def create_app() -> FastAPI:
         health, notes, transcriptions, audio, media, chat_media, watchlist, insights,
         reminders, requests_router, video_production, trending, webcam, memory_wiki,
         code_browser, system, gmail, whatsapp, linkedin, sessions, chat_ws, taste_audit,
-        png_stamp, blog, global_watch, linkedin_posts,
+        png_stamp, blog, global_watch, linkedin_posts, s2v,
     ):
         app.include_router(router_module.router)
 

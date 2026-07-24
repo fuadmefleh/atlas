@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
-// maplibre-gl v6 loads its worker as a separate ESM file. Importing it with
-// Vite's ?url forces the asset to be emitted (hashed) and gives us its real
-// URL; without this the runtime requests a nonexistent /assets/maplibre-gl-worker.mjs
-// and gets index.html back (text/html → "non-JavaScript MIME type" error).
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { MapboxOverlay } from '@deck.gl/mapbox';
 import { ScatterplotLayer } from '@deck.gl/layers';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
-maplibregl.setWorkerUrl(maplibreWorkerUrl);
+// maplibre-gl v6 fetches its worker (and the worker's ./maplibre-gl-shared.mjs
+// sibling) at runtime. vite.config's maplibreWorkerAssets plugin emits both,
+// unhashed and co-located, under /maplibre/ — point maplibre at the worker
+// there so the worker's relative shared-import resolves correctly.
+maplibregl.setWorkerUrl('/maplibre/maplibre-gl-worker.mjs');
 import {
   fetchWorldMapLayers,
   fetchWorldMapFeatures,

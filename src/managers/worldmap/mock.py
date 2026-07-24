@@ -72,6 +72,10 @@ _MOCK: dict[str, list[MapFeature]] = {
     "iss": [
         _f("iss", "1", -29.1, 173.4, "ISS — International Space Station", meta={"altitudeKm": 423, "velocityKmh": 27575}),
     ],
+    "launches": [
+        _f("launches", "1", 25.997, -97.158, "Starship | Flight 13", summary="SpaceX · Go", meta={"provider": "SpaceX", "status": "Go"}),
+        _f("launches", "2", 34.632, -120.611, "Falcon 9 | Starlink", summary="SpaceX · Go", meta={"provider": "SpaceX", "status": "Go"}),
+    ],
 }
 
 

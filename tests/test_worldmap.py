@@ -24,6 +24,7 @@ from src.managers.worldmap.registry import (
     parse_firms,
     parse_gdacs,
     parse_iss,
+    parse_launches,
     parse_opensky,
     parse_usgs,
     parse_waqi,
@@ -151,6 +152,27 @@ def test_parse_iss_single_object():
 
 def test_parse_iss_rejects_non_dict():
     assert parse_iss([], "iss") == []
+
+
+def test_parse_launches_uses_pad_coords():
+    raw = {"results": [{
+        "id": "l1", "name": "Starship | Flight 13", "net": "2026-07-24T22:51:00Z",
+        "status": {"abbrev": "Go"},
+        "launch_service_provider": {"name": "SpaceX"},
+        "pad": {"name": "OLP 2", "latitude": "25.99677", "longitude": "-97.15799",
+                "location": {"name": "Starbase"}},
+    }]}
+    feats = parse_launches(raw, "launches")
+    assert len(feats) == 1
+    f = feats[0]
+    assert f.lat == pytest.approx(25.99677) and f.lon == pytest.approx(-97.15799)
+    assert f.title == "Starship | Flight 13"
+    assert f.summary == "SpaceX · Go"
+    assert f.meta["location"] == "Starbase"
+
+
+def test_launches_layer_has_longer_cache_ttl():
+    assert REGISTRY_BY_KEY["launches"].cache_ttl == 900
 
 
 def test_parse_acled_uses_fatalities_for_severity():

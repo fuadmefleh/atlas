@@ -19,7 +19,7 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from src.core.logging_config import get_api_logger
 from .model import (
@@ -57,6 +57,7 @@ class LayerDef:
     color: str
     default_on: bool
     adapters: list
+    cache_ttl: Optional[int] = None  # per-layer override (for rate-limited sources)
 
     def to_public(self) -> dict:
         return {
@@ -241,6 +242,29 @@ def parse_gdacs(raw: Any, layer: str) -> list:
     return out
 
 
+def parse_launches(raw: Any, layer: str) -> list:
+    """Launch Library 2 upcoming launches → points at each launch pad."""
+    out = []
+    for x in (raw.get("results") if isinstance(raw, dict) else []) or []:
+        pad = x.get("pad") or {}
+        lat, lon = _num(pad.get("latitude")), _num(pad.get("longitude"))
+        if lat is None or lon is None:
+            continue
+        status = (x.get("status") or {}).get("abbrev") or (x.get("status") or {}).get("name")
+        prov = (x.get("launch_service_provider") or {}).get("name")
+        out.append(MapFeature(
+            id=str(x.get("id") or f"launch:{lat},{lon}"),
+            layer=layer, lat=lat, lon=lon,
+            title=x.get("name") or "Launch",
+            ts=x.get("net"),
+            summary=" · ".join(v for v in [prov, status] if v) or None,
+            meta={"pad": pad.get("name"), "provider": prov, "status": status,
+                  "location": (pad.get("location") or {}).get("name")},
+            sources=[{"title": "The Space Devs", "url": "https://thespacedevs.com/"}],
+        ))
+    return out
+
+
 def parse_iss(raw: Any, layer: str) -> list:
     """wheretheiss.at single-object response → the ISS's live position."""
     if not isinstance(raw, dict):
@@ -292,6 +316,7 @@ WAQI = "https://api.waqi.info/map/bounds"
 ACLED = "https://api.acleddata.com/acled/read"
 GDACS = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/EVENTS4APP"
 ISS = "https://api.wheretheiss.at/v1/satellites/25544"
+LAUNCHES = "https://ll.thespacedevs.com/2.2.0/launch/upcoming/"
 
 
 def _eonet(category: str) -> SourceAdapter:
@@ -340,6 +365,9 @@ REGISTRY: list[LayerDef] = [
              [SourceAdapter(url=OPENSKY, parse=parse_opensky)]),
     LayerDef("iss", "Space station (ISS)", "transport", "#8b9bc4", False,
              [SourceAdapter(url=ISS, parse=parse_iss)]),
+    LayerDef("launches", "Rocket launches", "transport", "#c06c84", False,
+             [SourceAdapter(url=LAUNCHES, parse=parse_launches, params={"limit": 30})],
+             cache_ttl=900),  # Launch Library rate-limits anon users (~15/hr)
 ]
 
 REGISTRY_BY_KEY: dict[str, LayerDef] = {layer.key: layer for layer in REGISTRY}

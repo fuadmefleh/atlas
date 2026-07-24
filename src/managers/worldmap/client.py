@@ -87,13 +87,14 @@ class WorldMapClient:
 
     async def _fetch_layer(self, layer: LayerDef) -> tuple[list[MapFeature], LayerStatus]:
         now = self._clock()
+        ttl = layer.cache_ttl or self.ttl  # per-layer override for rate-limited sources
         cached = self._cache.get(layer.key)
         if cached and cached[0] > now:
             return cached[1], LayerStatus("ok", len(cached[1]))
 
         if self._mock:
             feats = mock_features(layer.key)
-            self._cache[layer.key] = (now + self.ttl, feats)
+            self._cache[layer.key] = (now + ttl, feats)
             return feats, LayerStatus("ok", len(feats))
 
         # Key-gating: a layer with no usable adapter (all need an unset env var)
@@ -108,7 +109,7 @@ class WorldMapClient:
             for adapter in usable:
                 raw = await self._get(adapter)
                 feats.extend(adapter.parse(raw, layer.key))
-            self._cache[layer.key] = (now + self.ttl, feats)
+            self._cache[layer.key] = (now + ttl, feats)
             return feats, LayerStatus("ok", len(feats))
         except Exception as exc:  # noqa: BLE001 — per-layer isolation is the point
             if cached:  # serve last-good on error

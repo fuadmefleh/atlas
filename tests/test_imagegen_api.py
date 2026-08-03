@@ -145,12 +145,19 @@ def test_a_standard_render_does_not_claim_the_gpu():
 
 
 @pytest.mark.parametrize("size", [(1536, 1024), (1024, 1536)])
-def test_a_large_render_still_claims_the_gpu(size):
-    """Headroom at 1 MP is real but not generous, and peak allocation during
-    model load runs above steady state. The big sizes keep the safe path."""
+def test_every_offered_resolution_coexists(size):
+    """1.5 MP is the largest size offered and was measured coexisting with the
+    LLM: peak 36.1 GB of 49.1, 13.0 GB still free. None of them needs the card."""
     from skills.imagegen import imagegen_api as api
 
-    assert api._needs_exclusive_gpu(*size) is True
+    assert api._needs_exclusive_gpu(*size) is False
+
+
+def test_a_resolution_beyond_anything_offered_still_claims_the_gpu():
+    """The guard is for a larger size added later, not for today's sizes."""
+    from skills.imagegen import imagegen_api as api
+
+    assert api._needs_exclusive_gpu(2048, 2048) is True
 
 
 def test_ensure_comfy_up_does_not_claim_the_gpu_by_default():

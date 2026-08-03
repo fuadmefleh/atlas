@@ -185,12 +185,25 @@ def _save_image(data: bytes) -> str:
     return f"/api/chatty/chat-media/{filename}"
 
 
-# Pixels above which a render asks for the whole GPU. Coexisting with the
-# resident LLM leaves ~2.5 GB of headroom at 1024x1024, which is enough for that
-# size and not obviously enough for a 1.5 MP one: peak allocation during model
-# load and VAE decode runs above steady state. So the common case stays cheap
-# and the big ones stay safe, rather than every render costing an LLM restart.
-EXCLUSIVE_GPU_PIXEL_THRESHOLD = 1024 * 1024
+# Pixels above which a render asks for the whole GPU — stopping the resident LLM
+# and costing every in-flight agent turn.
+#
+# Measured against a live vLLM, both renders coexisting with it and with a
+# coding-agent benchmark running:
+#
+#     1024x1024 (1.0 MP)   peak 31.7 GB of 49.1   17.4 GB free   56s
+#     1536x1024 (1.5 MP)   peak 36.1 GB of 49.1   13.0 GB free   46s
+#
+# The models dominate; extra pixels cost about 4.4 GB per half-megapixel. Every
+# resolution IMAGEGEN_RESOLUTIONS offers tops out at 1.5 MP, and an unrecognised
+# one falls back to the default, so in practice nothing configured today needs
+# the card to itself.
+#
+# The threshold is kept rather than deleted, set above every configured size and
+# below where the headroom would get thin (~2.5 MP on this extrapolation). It
+# costs nothing now and stops a larger resolution added later from silently
+# running out of memory mid-render.
+EXCLUSIVE_GPU_PIXEL_THRESHOLD = 2 * 1024 * 1024
 
 
 def _needs_exclusive_gpu(width: int, height: int) -> bool:

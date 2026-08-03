@@ -83,12 +83,26 @@ def patch_workflow(workflow: dict, *, prompt: str, width: int, height: int,
     return workflow
 
 
-async def ensure_comfy_up() -> None:
-    """Bring ComfyUI up and claim the whole GPU (pauses llama-server)."""
+async def ensure_comfy_up(*, exclusive_gpu: bool = False) -> None:
+    """Bring ComfyUI up, optionally claiming the whole GPU.
+
+    `exclusive_gpu` stops the resident LLM to free its memory, which is a real
+    outage for everything using it — an in-flight coding-agent turn dies, and
+    the LLM takes 60-90 s to reload afterwards. It used to be sent
+    unconditionally, from a time when the resident model was a llama-server
+    sized to fill the card.
+
+    That is no longer true. The LLM is now vLLM pinned at
+    gpu-memory-utilization 0.60 *specifically* so image jobs can run beside it,
+    and a FLUX.2 job needs about 17.2 GB (klein-9b fp8 8.8 + Qwen3-8B encoder
+    8.1 + VAE 0.3) against roughly 19.7 GB free. It fits, with little enough
+    spare that the largest renders still ask for the card — see
+    `_needs_exclusive_gpu`.
+    """
     async with aiohttp.ClientSession() as session:
         async with session.post(
             f"{config.COMFY_LAUNCHER_URL}/ensure-up",
-            json={"exclusive_gpu": True},
+            json={"exclusive_gpu": exclusive_gpu},
             # Must exceed the launcher's READY_TIMEOUT (300 s); stopping llama +
             # loading FLUX.2 can take a while on the first job.
             timeout=aiohttp.ClientTimeout(total=420),
@@ -171,6 +185,18 @@ def _save_image(data: bytes) -> str:
     return f"/api/chatty/chat-media/{filename}"
 
 
+# Pixels above which a render asks for the whole GPU. Coexisting with the
+# resident LLM leaves ~2.5 GB of headroom at 1024x1024, which is enough for that
+# size and not obviously enough for a 1.5 MP one: peak allocation during model
+# load and VAE decode runs above steady state. So the common case stays cheap
+# and the big ones stay safe, rather than every render costing an LLM restart.
+EXCLUSIVE_GPU_PIXEL_THRESHOLD = 1024 * 1024
+
+
+def _needs_exclusive_gpu(width: int, height: int) -> bool:
+    return width * height > EXCLUSIVE_GPU_PIXEL_THRESHOLD
+
+
 async def generate_image(*, prompt: str, resolution: str,
                          reference_path: Optional[Path] = None,
                          seed: Optional[int] = None) -> dict:
@@ -180,7 +206,7 @@ async def generate_image(*, prompt: str, resolution: str,
         width, height = config.IMAGEGEN_RESOLUTIONS.get(
             resolution, config.IMAGEGEN_RESOLUTIONS[config.IMAGEGEN_DEFAULT_RESOLUTION])
 
-        await ensure_comfy_up()
+        await ensure_comfy_up(exclusive_gpu=_needs_exclusive_gpu(width, height))
 
         async with aiohttp.ClientSession() as session:
             await _free_comfy(session)

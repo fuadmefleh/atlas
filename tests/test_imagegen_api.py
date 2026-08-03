@@ -51,8 +51,9 @@ async def test_generate_happy_path_text_to_image(monkeypatch):
     monkeypatch.setattr(api, "_load_workflow",
                         lambda edit: seen.update(edit=edit) or _fake_workflow())
 
-    async def fake_ensure():
+    async def fake_ensure(*, exclusive_gpu=False):
         seen["ensured"] = True
+        seen["exclusive_gpu"] = exclusive_gpu
     async def fake_upload(session, path):
         return path.name
     async def fake_submit(session, workflow):
@@ -85,7 +86,7 @@ async def test_generate_with_reference_uses_edit_workflow(monkeypatch, tmp_path)
     monkeypatch.setattr(api, "_load_workflow",
                         lambda edit: seen.update(edit=edit) or _fake_workflow())
 
-    async def fake_ensure():
+    async def fake_ensure(*, exclusive_gpu=False):
         pass
     async def fake_upload(session, path):
         return path.name
@@ -111,7 +112,7 @@ async def test_generate_with_reference_uses_edit_workflow(monkeypatch, tmp_path)
 
 @pytest.mark.asyncio
 async def test_generate_reports_launcher_failure(monkeypatch):
-    async def boom():
+    async def boom(*, exclusive_gpu=False):
         raise RuntimeError("launcher unreachable")
     monkeypatch.setattr(api, "ensure_comfy_up", boom)
 
@@ -126,3 +127,37 @@ def test_save_image_returns_bare_path(monkeypatch, tmp_path):
     assert url.startswith("/api/chatty/chat-media/")
     assert url.endswith(".png")
     assert "?api_key=" not in url
+
+
+# ── GPU arbitration: only large renders claim the whole card ─────────────────
+# Every render used to send exclusive_gpu=true, which stops the resident LLM.
+# That killed any in-flight coding-agent turn and cost a 60-90s reload, and it
+# dated from when the resident model filled the card. It no longer does: vLLM is
+# pinned at gpu-memory-utilization 0.60 so image jobs can run beside it, and a
+# real 1024x1024 render was measured coexisting with it (31.7 GB used of 49.1,
+# no pause, no restart).
+
+
+def test_a_standard_render_does_not_claim_the_gpu():
+    from skills.imagegen import imagegen_api as api
+
+    assert api._needs_exclusive_gpu(1024, 1024) is False
+
+
+@pytest.mark.parametrize("size", [(1536, 1024), (1024, 1536)])
+def test_a_large_render_still_claims_the_gpu(size):
+    """Headroom at 1 MP is real but not generous, and peak allocation during
+    model load runs above steady state. The big sizes keep the safe path."""
+    from skills.imagegen import imagegen_api as api
+
+    assert api._needs_exclusive_gpu(*size) is True
+
+
+def test_ensure_comfy_up_does_not_claim_the_gpu_by_default():
+    """The default has to be the cheap one: a caller that forgets the argument
+    should coexist, not restart the LLM."""
+    import inspect
+
+    from skills.imagegen import imagegen_api as api
+
+    assert inspect.signature(api.ensure_comfy_up).parameters["exclusive_gpu"].default is False

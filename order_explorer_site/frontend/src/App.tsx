@@ -16,6 +16,7 @@ import Search from './pages/Search';
 import Budget from './pages/Budget';
 import Recurring from './pages/Recurring';
 import Export from './pages/Export';
+import Import from './pages/Import';
 import ExerciseDashboard from './pages/ExerciseDashboard';
 import ExerciseList from './pages/ExerciseList';
 import ExerciseDetail from './pages/ExerciseDetail';
@@ -76,6 +77,7 @@ function RoutedApp() {
           <Route path="/budget" element={<Budget />} />
           <Route path="/recurring" element={<Recurring />} />
           <Route path="/export" element={<Export />} />
+          <Route path="/import" element={<Import />} />
 
           {/* Exercise Tracker Routes */}
           <Route path="/exercise" element={<ExerciseDashboard />} />

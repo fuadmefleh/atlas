@@ -58,9 +58,12 @@ export const NAV_GROUPS: NavGroup[] = [
         ],
       },
       {
-        id: 'export',
-        caption: 'Export',
-        entries: [{ to: '/export', label: 'Export' }],
+        id: 'data',
+        caption: 'Data',
+        entries: [
+          { to: '/import', label: 'Import' },
+          { to: '/export', label: 'Export' },
+        ],
       },
     ],
   },

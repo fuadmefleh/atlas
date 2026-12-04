@@ -217,3 +217,58 @@ export const addBodyMeasurement = async (measurement: Omit<BodyMeasurement, 'id'
   const response = await api.post<{ id: number; message: string }>('/body-measurements', measurement);
   return response.data;
 };
+
+// ---- Order file import ----------------------------------------------------
+
+export type ImportSource = 'amazon' | 'walmart' | 'generic';
+
+export type GenericField =
+  | 'date' | 'item' | 'quantity' | 'unit_price' | 'total' | 'order_id' | 'vendor' | 'category';
+
+export type ColumnMapping = Record<GenericField, string | null>;
+
+export interface ImportSampleOrder {
+  order_id: string;
+  date: string | null;
+  vendor: string;
+  total: number;
+  exists: boolean;
+  item_count: number;
+  items: { name: string; quantity: number; total_price: number }[];
+}
+
+export interface ImportResult {
+  source: ImportSource;
+  file_name: string;
+  committed: boolean;
+  orders_found: number;
+  new_orders: number;
+  existing_orders: number;
+  items_found: number;
+  total_amount: number;
+  date_range: [string, string] | null;
+  sample: ImportSampleOrder[];
+  errors: { row?: number; order_id?: string; file?: string; error: string }[];
+  error_count: number;
+  // generic only
+  columns?: string[];
+  mapping?: ColumnMapping;
+  mapping_error?: string;
+  sample_rows?: Record<string, string>[];
+  row_count?: number;
+}
+
+export const uploadOrderFile = async (
+  step: 'preview' | 'commit',
+  source: ImportSource,
+  file: File,
+  opts: { mapping?: ColumnMapping | null; vendor?: string } = {},
+) => {
+  const form = new FormData();
+  form.append('source', source);
+  form.append('file', file);
+  if (opts.mapping) form.append('mapping', JSON.stringify(opts.mapping));
+  if (opts.vendor) form.append('vendor', opts.vendor);
+  const response = await api.post<ImportResult>(`/import/${step}`, form);
+  return response.data;
+};

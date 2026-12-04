@@ -11,6 +11,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 AMAZON_DB = str(_REPO_ROOT / "data" / "amazon" / "amazon_orders.db")
 WALMART_DB = str(_REPO_ROOT / "data" / "walmart" / "walmart_orders.db")
 ROCKETMONEY_DB = str(_REPO_ROOT / "data" / "rocketmoney" / "rocketmoney_transactions.db")
+# Orders uploaded from any other store via the Import page (see order_import.py).
+GENERIC_DB = str(_REPO_ROOT / "data" / "generic" / "generic_orders.db")
 
 def get_db_connection(db_path):
     if os.path.exists(db_path):
@@ -67,6 +69,22 @@ def get_all_orders() -> List[Dict[str, Any]]:
                 "total": row['amount'],
                 "source": "RocketMoney",
                 "items_summary": row['name']
+            })
+        conn.close()
+
+    # Other stores (uploaded)
+    conn = get_db_connection(GENERIC_DB)
+    if conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, vendor, external_id, order_date, total_amount FROM orders")
+        for row in cursor.fetchall():
+            orders.append({
+                "id": f"gen_{row['id']}",
+                "original_id": row['external_id'],
+                "date": row['order_date'],
+                "total": row['total_amount'],
+                "source": row['vendor'],
+                "items_summary": "View items"
             })
         conn.close()
     
@@ -154,6 +172,29 @@ def get_all_items() -> List[Dict[str, Any]]:
                 "order_id": f"rm_{row['id']}"
             })
         conn.close()
+
+    # Other stores (uploaded)
+    conn = get_db_connection(GENERIC_DB)
+    if conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT oi.item_name, oi.unit_price, oi.quantity, oi.total_price, oi.category,
+                   o.order_date, o.id, o.vendor
+            FROM order_items oi
+            JOIN orders o ON oi.order_pk = o.id
+        """)
+        for row in cursor.fetchall():
+            items.append({
+                "name": row['item_name'],
+                "price": row['unit_price'],
+                "quantity": row['quantity'],
+                "total_price": row['total_price'],
+                "category": row['category'],
+                "date": row['order_date'],
+                "source": row['vendor'],
+                "order_id": f"gen_{row['id']}"
+            })
+        conn.close()
     
     return items
 
@@ -202,6 +243,9 @@ def get_order_items(order_id: str) -> List[Dict[str, Any]]:
     elif order_id.startswith("rm_"):  
         source = "RocketMoney"
         original_id = order_id[3:]
+    elif order_id.startswith("gen_"):
+        source = "Generic"
+        original_id = order_id[4:]
     else:
         return []
 
@@ -262,6 +306,27 @@ def get_order_items(order_id: str) -> List[Dict[str, Any]]:
                     "total_price": row['amount'],
                     "category": row['category'],
                     "source": "RocketMoney",
+                    "order_id": order_id
+                })
+            conn.close()
+
+    elif source == "Generic":
+        conn = get_db_connection(GENERIC_DB)
+        if conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT oi.item_name, oi.unit_price, oi.quantity, oi.total_price, oi.category, o.vendor
+                FROM order_items oi JOIN orders o ON oi.order_pk = o.id
+                WHERE o.id = ?
+            """, (original_id,))
+            for row in cursor.fetchall():
+                items.append({
+                    "name": row['item_name'],
+                    "price": row['unit_price'],
+                    "quantity": row['quantity'],
+                    "total_price": row['total_price'],
+                    "category": row['category'],
+                    "source": row['vendor'],
                     "order_id": order_id
                 })
             conn.close()
@@ -785,6 +850,16 @@ def get_all_categories() -> List[str]:
             if row['category']:
                 categories.add(row['category'])
         conn.close()
+
+    # Other stores (uploaded)
+    conn = get_db_connection(GENERIC_DB)
+    if conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT DISTINCT category FROM order_items WHERE category IS NOT NULL")
+        for row in cursor.fetchall():
+            if row['category']:
+                categories.add(row['category'])
+        conn.close()
     
     return sorted(list(categories))
 
@@ -840,6 +915,22 @@ def update_item_category(item_name: str, new_category: str) -> bool:
             print(f"Updated {cursor.rowcount} items in RocketMoney DB")
         except Exception as e:
             print(f"Error updating RocketMoney category: {e}")
+        finally:
+            conn.close()
+
+    # Update other stores (uploaded)
+    conn = get_db_connection(GENERIC_DB)
+    if conn:
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE order_items SET category = ? WHERE item_name = ?",
+                (new_category, item_name)
+            )
+            conn.commit()
+            total_updated += cursor.rowcount
+        except Exception as e:
+            print(f"Error updating generic-store category: {e}")
         finally:
             conn.close()
     

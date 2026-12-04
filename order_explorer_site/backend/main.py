@@ -1,12 +1,14 @@
+import asyncio
+import json
 import os
+import tempfile
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 import uvicorn
 from pydantic import BaseModel
-from datetime import datetime
 from dotenv import load_dotenv
 
 # Load the repo-root .env regardless of the process's cwd
@@ -24,6 +26,7 @@ from database import (
     get_vendor_analysis, search_items, get_recurring_items, get_budget_summary,
     get_all_categories, update_item_category
 )
+from order_import import run_import, OrderFileError
 from exercise_database import (
     get_all_exercises, get_exercise_by_id, create_workout_session, add_set_to_session,
     get_recent_workouts, get_workout_session_details, get_exercise_history,
@@ -297,42 +300,56 @@ def create_body_measurement(measurement: BodyMeasurementCreate):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    return get_category_analysis()
 
-@app.get("/vendors")
-def read_vendor_analysis():
-    return get_vendor_analysis()
+# ---- Order file upload / import -------------------------------------------
 
-@app.get("/search")
-def search_for_items(
-    q: str = Query(default='', description="Search query"),
-    category: Optional[str] = None,
-    source: Optional[str] = None,
-    min_price: Optional[float] = None,
-    max_price: Optional[float] = None
+MAX_UPLOAD_BYTES = 40 * 1024 * 1024
+
+
+async def _run_upload(source: str, file: UploadFile, commit: bool, mapping: str, vendor: str):
+    parsed_mapping = None
+    if mapping:
+        try:
+            parsed_mapping = json.loads(mapping)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="mapping must be JSON")
+    file_name = Path(file.filename or "upload").name
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File is larger than 40 MB")
+    if not data:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty")
+    with tempfile.TemporaryDirectory() as tmp:
+        # Keep the original name: the Walmart single-order parser reads the order id from it.
+        path = Path(tmp) / file_name
+        path.write_bytes(data)
+        try:
+            return await asyncio.to_thread(run_import, source, path, file_name, commit, parsed_mapping, vendor)
+        except OrderFileError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:  # parser blew up on an unexpected layout
+            raise HTTPException(status_code=400, detail=f"Couldn't read this file: {e}")
+
+
+@app.post("/import/preview")
+async def import_preview(
+    source: str = Form(...),
+    file: UploadFile = File(...),
+    mapping: str = Form(default=""),
+    vendor: str = Form(default=""),
 ):
-    return search_items(q, category, source, min_price, max_price)
+    return await _run_upload(source, file, False, mapping, vendor)
 
-@app.get("/recurring")
-def read_recurring_items():
-    return get_recurring_items()
 
-@app.get("/budget")
-def read_budget_summary(monthly_limit: Optional[float] = None):
-    return get_budget_summary(monthly_limit)
+@app.post("/import/commit")
+async def import_commit(
+    source: str = Form(...),
+    file: UploadFile = File(...),
+    mapping: str = Form(default=""),
+    vendor: str = Form(default=""),
+):
+    return await _run_upload(source, file, True, mapping, vendor)
 
-@app.get("/categories/list")
-def read_all_categories():
-    return {"categories": get_all_categories()}
-
-@app.patch("/items/category")
-def update_category(request: UpdateCategoryRequest):
-    print(f"Received update request: item_name={request.item_name}, new_category={request.new_category}")
-    success = update_item_category(request.item_name, request.new_category)
-    if success:
-        return {"success": True, "message": "Category updated for all instances of this item"}
-    else:
-        raise HTTPException(status_code=400, detail="Failed to update category")
 
 if __name__ == "__main__":
     uvicorn.run("backend.main:app", host="0.0.0.0", port=8015, reload=True)

@@ -1,0 +1,114 @@
+#!/bin/bash
+# Atlas iOS job runner (runs detached on the Mac mini, started over SSH by
+# Atlas's ios_builder skill). macOS ships bash 3.2: keep this 3.2-compatible.
+#
+#   atlas-job <job_id> build <app_dir> <display_name> <bundle_id>
+#       Create the app from the template if needed, have Claude Code implement
+#       jobs/<job_id>/request.txt, verify the build, commit, upload to TestFlight.
+#   atlas-job <job_id> ship <app_dir>
+#       Upload the app as it stands (e.g. after the App Store Connect record
+#       was created).
+#
+# Progress goes to jobs/<job_id>/status.json; the keychain password comes in
+# via $KEYCHAIN_PASSWORD (needed to sign over SSH). If $ATLAS_TG_TOKEN and
+# $ATLAS_TG_CHAT are set, the outcome is sent to Telegram when the job ends.
+set -u
+
+ROOT="$HOME/atlas-ios"
+JOB="$1"; MODE="$2"; APP="$3"
+NAME="${4:-}"; BUNDLE_ID="${5:-}"
+JD="$ROOT/jobs/$JOB"
+AD="$ROOT/apps/$APP"
+
+export PATH="$HOME/atlas-ios/bin:/opt/homebrew/opt/ruby/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+export FASTLANE_SKIP_UPDATE_CHECK=1 FASTLANE_HIDE_CHANGELOG=1
+
+mkdir -p "$JD"
+echo $$ > "$JD/pid"
+date +%s > "$JD/started"
+# Tell the user how it ended (success, failure or needs-record). A cancel
+# kills this process with SIGTERM, which skips the EXIT trap: no message.
+trap '"$ROOT/bin/atlas-ctl" notify "$JOB" > "$JD/notify.log" 2>&1' EXIT
+
+status() {  # state step message
+  /usr/bin/python3 - "$JD/status.json" "$JOB" "$MODE" "$APP" "$1" "$2" "$3" <<'PY'
+import json, sys, time, os
+path, job, mode, app, state, step, msg = sys.argv[1:]
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump({"job_id": job, "mode": mode, "app": app, "state": state,
+               "step": step, "message": msg, "updated": int(time.time())}, f)
+os.replace(tmp, path)
+PY
+}
+
+fail() { status failed "$1" "$2"; rm -f "$JD/pid"; exit 1; }
+
+ship() {
+  status running upload "Archiving, signing and uploading to TestFlight"
+  ( cd "$ROOT" && fastlane ship "dir:apps/$APP" ) > "$JD/ship.log" 2>&1
+  local rc=$?
+  if grep -q "ATLAS_NO_APP_RECORD" "$JD/ship.log"; then
+    status needs_app_record upload "No App Store Connect record for $(app_field bundle_id) yet. Create it, then ask Atlas to ship again."
+    rm -f "$JD/pid"; exit 0
+  fi
+  if [ $rc -ne 0 ]; then
+    fail upload "Upload failed: $(grep -E '\[!\]|error:|Validation failed' "$JD/ship.log" | grep -vi deprecat | tail -3 | tr '\n' ' ' | cut -c1-600)"
+  fi
+  local build
+  build=$(grep -o 'ATLAS_BUILD_NUMBER: [0-9]*' "$JD/ship.log" | tail -1 | awk '{print $2}')
+  echo "$build" > "$JD/build_number"
+  status uploaded done "Build $build uploaded to TestFlight. Apple takes ~5-30 min to process it."
+}
+
+app_field() {
+  /usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$AD/atlas.json" "$1"
+}
+
+if [ "$MODE" = "build" ]; then
+  if [ ! -d "$AD" ]; then
+    status running scaffold "Creating project from template"
+    [ -n "$NAME" ] && [ -n "$BUNDLE_ID" ] || fail scaffold "New app needs a name and bundle ID"
+    cp -R "$ROOT/template" "$AD" || fail scaffold "Could not copy template"
+    # Escape for sed replacement: & / \ in the display name.
+    esc_name=$(printf '%s' "$NAME" | sed -e 's/[\/&\\]/\\&/g')
+    for f in atlas.json project.yml Sources/App.swift Sources/ContentView.swift; do
+      sed -i '' -e "s/__NAME__/$esc_name/g" -e "s/__SCHEME__/$APP/g" -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" "$AD/$f"
+    done
+    ( cd "$AD" && git init -q && git add -A && git commit -qm "Scaffold $NAME" )
+  fi
+
+  SCHEME=$(app_field scheme)
+  status running coding "Claude Code is writing the app"
+  PROMPT="$(cat <<EOF
+App directory: $AD (scheme $SCHEME, bundle ID $(app_field bundle_id)).
+Follow ../CLAUDE.md.
+
+Request from Fuad:
+$(cat "$JD/request.txt")
+EOF
+)"
+  ( cd "$AD" && CLAUDE_CODE_OAUTH_TOKEN="$(cat "$ROOT/claude_token")" claude -p "$PROMPT" \
+      --output-format stream-json --verbose \
+      --permission-mode acceptEdits \
+      --allowedTools "Read" "Edit" "MultiEdit" "Write" "Glob" "Grep" "TodoWrite" \
+        "Bash(xcodegen:*)" "Bash(xcodebuild:*)" "Bash(swift:*)" "Bash(swiftc:*)" \
+        "Bash(sips:*)" "Bash(plutil:*)" "Bash(ls:*)" "Bash(mkdir:*)" "Bash(cp:*)" "Bash(mv:*)" \
+        "Bash(cat:*)" "Bash(grep:*)" "Bash(find:*)" "Bash(head:*)" "Bash(tail:*)" \
+        "Bash(atlas-preview:*)" "Bash(git rm:*)" "Bash(git mv:*)" "Bash(git status:*)" \
+        "Bash(git diff:*)" "Bash(git log:*)" "WebSearch" "WebFetch" \
+      < /dev/null > "$JD/claude.jsonl" 2> "$JD/claude.err" )
+  [ $? -eq 0 ] || fail coding "Claude Code exited with an error: $(tail -3 "$JD/claude.err" | tr '\n' ' ' | cut -c1-400)"
+
+  status running verify "Checking the build"
+  ( cd "$AD" && xcodegen generate --quiet && xcodebuild -project "$SCHEME.xcodeproj" -scheme "$SCHEME" \
+      -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build ) \
+      > "$JD/verify.log" 2>&1 \
+    || fail verify "App does not compile: $(grep 'error:' "$JD/verify.log" | head -3 | tr '\n' ' ' | cut -c1-600)"
+
+  ( cd "$AD" && git add -A && git commit -qm "Atlas job $JOB" ) > /dev/null 2>&1
+fi
+
+ship
+rm -f "$JD/pid"

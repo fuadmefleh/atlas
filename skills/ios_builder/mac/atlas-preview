@@ -1,0 +1,44 @@
+#!/bin/bash
+# atlas-preview [--dark] [--ipad] [seconds]
+# Run from an app directory: builds it for the simulator, installs and launches
+# it, waits (default 3s) and saves a screenshot to build/preview.png (or
+# build/preview-dark.png / preview-ipad.png), then prints the path so Claude
+# Code can look at it.
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+DARK=0; IPAD=0; WAIT=3
+for a in "$@"; do
+  case "$a" in
+    --dark) DARK=1 ;;
+    --ipad) IPAD=1 ;;
+    *[!0-9]*) echo "usage: atlas-preview [--dark] [--ipad] [seconds]" >&2; exit 2 ;;
+    *) WAIT="$a" ;;
+  esac
+done
+
+[ -f atlas.json ] || { echo "run this from an app directory (no atlas.json here)" >&2; exit 2; }
+field() { /usr/bin/python3 -c 'import json,sys; print(json.load(open("atlas.json"))[sys.argv[1]])' "$1"; }
+SCHEME=$(field scheme); BID=$(field bundle_id)
+
+if [ $IPAD -eq 1 ]; then PATTERN="iPad Pro 11-inch"; else PATTERN="iPhone 17 ("; fi
+DEV=$(xcrun simctl list devices available | grep -F -m1 "$PATTERN" | grep -oE '[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}' || true)
+[ -n "$DEV" ] || DEV=$(xcrun simctl list devices available | grep -m1 -E 'iPhone|iPad' | grep -oE '[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}')
+
+xcrun simctl boot "$DEV" 2>/dev/null || true
+xcrun simctl bootstatus "$DEV" -b >/dev/null
+xcrun simctl ui "$DEV" appearance "$([ $DARK -eq 1 ] && echo dark || echo light)"
+
+xcodegen generate --quiet
+xcodebuild -project "$SCHEME.xcodeproj" -scheme "$SCHEME" -sdk iphonesimulator \
+  -destination "id=$DEV" -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO build -quiet
+
+xcrun simctl terminate "$DEV" "$BID" 2>/dev/null || true
+xcrun simctl install "$DEV" "build/sim/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+xcrun simctl launch "$DEV" "$BID" >/dev/null
+sleep "$WAIT"
+
+SUFFIX=""; [ $DARK -eq 1 ] && SUFFIX="$SUFFIX-dark"; [ $IPAD -eq 1 ] && SUFFIX="$SUFFIX-ipad"
+OUT="$PWD/build/preview$SUFFIX.png"
+xcrun simctl io "$DEV" screenshot "$OUT" >/dev/null 2>&1
+echo "$OUT"

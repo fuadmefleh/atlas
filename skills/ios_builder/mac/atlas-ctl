@@ -1,0 +1,206 @@
+#!/usr/bin/python3
+"""Atlas iOS job inspector (runs on the Mac mini; Python 3.9, stdlib only).
+
+    atlas-ctl status [job_id]   status of a job (default: most recent), JSON
+    atlas-ctl running           the live job, or null
+    atlas-ctl apps              apps under ~/atlas-ios/apps with their last job
+    atlas-ctl cancel <job_id>   kill a running job and its children
+    atlas-ctl notify <job_id>   Telegram the job's outcome (called by atlas-job)
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path.home() / "atlas-ios"
+JOBS = ROOT / "jobs"
+APPS = ROOT / "apps"
+
+
+def _read(p: Path, default=None):
+    try:
+        return p.read_text().strip()
+    except OSError:
+        return default
+
+
+def _alive(job_dir: Path) -> bool:
+    pid = _read(job_dir / "pid")
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _job_dirs():
+    if not JOBS.is_dir():
+        return []
+    return sorted((d for d in JOBS.iterdir() if d.is_dir()), key=lambda d: _read(d / "started", "0"))
+
+
+def _activity(job_dir: Path, limit: int = 6):
+    """Recent Claude Code steps + its final summary, from the stream-json log."""
+    steps, summary = [], None
+    log = job_dir / "claude.jsonl"
+    if not log.exists():
+        return steps, summary
+    for line in log.read_text(errors="replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "assistant":
+            for block in ev.get("message", {}).get("content", []):
+                if block.get("type") == "text" and block.get("text", "").strip():
+                    steps.append(block["text"].strip()[:300])
+                elif block.get("type") == "tool_use":
+                    inp = block.get("input", {})
+                    target = inp.get("file_path") or inp.get("command") or inp.get("pattern") or ""
+                    if isinstance(target, str) and target.startswith(str(ROOT)):
+                        target = target[len(str(ROOT)) + 1:]
+                    steps.append(f"[{block.get('name')}] {str(target)[:160]}")
+        elif ev.get("type") == "result":
+            summary = ev.get("result")
+    return steps[-limit:], summary
+
+
+def job_status(job_dir: Path) -> dict:
+    st = json.loads(_read(job_dir / "status.json", "{}") or "{}")
+    st.setdefault("job_id", job_dir.name)
+    alive = _alive(job_dir)
+    if st.get("state") == "running" and not alive:
+        st["state"] = "crashed"
+        st["message"] = "The job stopped unexpectedly (Mac rebooted or process killed)."
+    started = int(_read(job_dir / "started", "0") or 0)
+    end = time.time() if alive else st.get("updated", started)
+    st["elapsed_seconds"] = int(end - started) if started else None
+    st["build_number"] = _read(job_dir / "build_number")
+    st["request"] = _read(job_dir / "request.txt")
+    st["recent_activity"], st["claude_summary"] = _activity(job_dir)
+    return st
+
+
+def cmd_status(args):
+    dirs = _job_dirs()
+    if args:
+        d = JOBS / args[0]
+        if not d.is_dir():
+            return {"error": f"no job {args[0]}"}
+        return job_status(d)
+    return job_status(dirs[-1]) if dirs else {"error": "no jobs yet"}
+
+
+def cmd_running(_):
+    for d in reversed(_job_dirs()):
+        if _alive(d):
+            return job_status(d)
+    return None
+
+
+def cmd_apps(_):
+    last_job = {}
+    for d in _job_dirs():
+        st = json.loads(_read(d / "status.json", "{}") or "{}")
+        if st.get("app"):
+            last_job[st["app"]] = {"job_id": d.name, "state": st.get("state"),
+                                   "build_number": _read(d / "build_number")}
+    apps = []
+    if APPS.is_dir():
+        for a in sorted(APPS.iterdir()):
+            meta_p = a / "atlas.json"
+            if not meta_p.exists():
+                continue
+            meta = json.loads(meta_p.read_text())
+            log = subprocess.run(["git", "-C", str(a), "log", "-1", "--format=%cs %s"],
+                                 capture_output=True, text=True).stdout.strip()
+            apps.append({"dir": a.name, **meta, "last_commit": log or None,
+                         "last_job": last_job.get(a.name)})
+    return apps
+
+
+def cmd_cancel(args):
+    d = JOBS / args[0]
+    pid = _read(d / "pid")
+    if not pid or not _alive(d):
+        return {"cancelled": False, "error": "job is not running"}
+    # Kill the runner and every descendant (claude, xcodebuild, fastlane...).
+    ps = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
+    children = {}
+    for line in ps.splitlines():
+        p, pp = line.split()
+        children.setdefault(int(pp), []).append(int(p))
+    todo, tree = [int(pid)], []
+    while todo:
+        p = todo.pop()
+        tree.append(p)
+        todo.extend(children.get(p, []))
+    for p in tree:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    st = json.loads(_read(d / "status.json", "{}") or "{}")
+    st.update(state="cancelled", message="Cancelled by request", updated=int(time.time()))
+    (d / "status.json").write_text(json.dumps(st))
+    (d / "pid").unlink(missing_ok=True)
+    return {"cancelled": True}
+
+
+def notify_text(st: dict, app_name: str) -> str:
+    """Plain-text Telegram message for a finished job ('' = don't send)."""
+    state = st.get("state")
+    if state == "uploaded":
+        text = (f"✅ {app_name}: build {st.get('build_number')} is uploaded to TestFlight. "
+                f"It shows up in the TestFlight app once Apple finishes processing (~5-30 min).")
+        if st.get("claude_summary"):
+            text += "\n\n" + st["claude_summary"].strip()
+        return text
+    if state == "needs_app_record":
+        meta = _app_meta(st.get("app", ""))
+        return (f"📝 {app_name} is built but has no App Store Connect record yet.\n"
+                f"Create it at appstoreconnect.apple.com → Apps → + → New App:\n"
+                f"• Name: {app_name}\n• Bundle ID: {meta.get('bundle_id')}\n"
+                f"• SKU: {str(meta.get('scheme', '')).lower()}\n"
+                f"Then tell Atlas \"ship {app_name}\".")
+    if state in ("failed", "crashed"):
+        return f"❌ {app_name}: the iOS job failed at '{st.get('step')}'.\n{st.get('message')}"
+    return ""
+
+
+def _app_meta(app_dir: str) -> dict:
+    try:
+        return json.loads((APPS / app_dir / "atlas.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def cmd_notify(args):
+    import urllib.parse
+    import urllib.request
+    token, chat = os.environ.get("ATLAS_TG_TOKEN"), os.environ.get("ATLAS_TG_CHAT")
+    if not token or not chat:
+        return {"sent": False, "reason": "no Telegram credentials in the job environment"}
+    d = JOBS / args[0]
+    # The runner is still alive while its EXIT trap runs; read the recorded state.
+    st = json.loads(_read(d / "status.json", "{}") or "{}")
+    st["build_number"] = _read(d / "build_number")
+    st["recent_activity"], st["claude_summary"] = _activity(d)
+    text = notify_text(st, _app_meta(st.get("app", "")).get("name") or st.get("app", "app"))
+    if not text:
+        return {"sent": False, "reason": f"nothing to report for state {st.get('state')}"}
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text[:4000]}).encode()
+    with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data, timeout=20) as r:
+        return {"sent": r.status == 200}
+
+
+if __name__ == "__main__":
+    cmd, rest = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("status", [])
+    fn = {"status": cmd_status, "running": cmd_running, "apps": cmd_apps, "cancel": cmd_cancel,
+          "notify": cmd_notify}.get(cmd)
+    print(json.dumps(fn(rest) if fn else {"error": f"unknown command {cmd}"}))

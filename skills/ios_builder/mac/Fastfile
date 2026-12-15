@@ -1,0 +1,57 @@
+# Atlas iOS pipeline: build an XcodeGen app dir and upload it to TestFlight.
+# Usage: fastlane ship dir:apps/<name>
+# Each app dir has atlas.json {"name","bundle_id","scheme"} and a project.yml.
+require "json"
+
+TEAM_ID = "5R9H668273"
+KEY = JSON.parse(File.read(File.expand_path("../asc_api_key.json", __dir__)))
+
+default_platform(:ios)
+
+platform :ios do
+  lane :ship do |o|
+    dir = File.expand_path(o[:dir], File.expand_path("..", __dir__))
+    meta = JSON.parse(File.read(File.join(dir, "atlas.json")))
+    bid, scheme = meta.fetch("bundle_id"), meta.fetch("scheme")
+
+    if ENV["KEYCHAIN_PASSWORD"].to_s != ""
+      sh("security", "unlock-keychain", "-p", ENV["KEYCHAIN_PASSWORD"], File.expand_path("~/Library/Keychains/login.keychain-db"), log: false)
+      sh("security", "set-keychain-settings", "-t", "3600", File.expand_path("~/Library/Keychains/login.keychain-db"))
+    end
+
+    api_key = app_store_connect_api_key(key_id: KEY["key_id"], issuer_id: KEY["issuer_id"], key_filepath: KEY["key_filepath"])
+
+    unless Spaceship::ConnectAPI::App.find(bid)
+      UI.user_error!("ATLAS_NO_APP_RECORD: no App Store Connect app for #{bid}. Create it once at https://appstoreconnect.apple.com/apps (New App, bundle ID #{bid}).")
+    end
+
+    Dir.chdir(dir) { sh("xcodegen", "generate", "--quiet") }
+
+    build = latest_testflight_build_number(app_identifier: bid, api_key: api_key, initial_build_number: 0) + 1
+    UI.message("ATLAS_BUILD_NUMBER: #{build}")
+
+    xcargs = [
+      "-allowProvisioningUpdates",
+      "-authenticationKeyPath #{KEY["key_filepath"]}",
+      "-authenticationKeyID #{KEY["key_id"]}",
+      "-authenticationKeyIssuerID #{KEY["issuer_id"]}",
+      "CURRENT_PROJECT_VERSION=#{build}",
+      "DEVELOPMENT_TEAM=#{TEAM_ID}",
+      "CODE_SIGN_STYLE=Automatic",
+    ].join(" ")
+
+    ipa = build_app(
+      project: File.join(dir, "#{scheme}.xcodeproj"),
+      scheme: scheme,
+      export_method: "app-store",
+      export_team_id: TEAM_ID,
+      xcargs: xcargs,
+      export_xcargs: "-allowProvisioningUpdates",
+      output_directory: File.join(dir, "build"),
+      clean: true,
+    )
+
+    upload_to_testflight(api_key: api_key, ipa: ipa, skip_waiting_for_build_processing: true)
+    UI.success("ATLAS_UPLOADED: #{bid} build #{build}")
+  end
+end

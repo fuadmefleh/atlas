@@ -34,6 +34,7 @@ export const NAV_GROUPS: NavGroup[] = [
         caption: 'Overview',
         entries: [
           { to: '/', label: 'Dashboard' },
+          { to: '/analytics', label: 'Analytics' },
           { to: '/search', label: 'Search' },
         ],
       },
@@ -42,7 +43,10 @@ export const NAV_GROUPS: NavGroup[] = [
         caption: 'Records',
         entries: [
           { to: '/orders', label: 'Orders' },
+          { to: '/transactions', label: 'Transactions' },
+          { to: '/scan', label: 'Add from photo' },
           { to: '/items', label: 'Items' },
+          { to: '/breakdown', label: 'Breakdown' },
           { to: '/months', label: 'Months' },
           { to: '/years', label: 'Years' },
           { to: '/categories', label: 'Categories' },
@@ -143,6 +147,7 @@ export const NAV_GROUPS: NavGroup[] = [
           { to: '/system', label: 'System' },
           { to: '/settings', label: 'Settings' },
           { to: '/server-health', label: 'Server Health' },
+          { to: '/security', label: 'Security' },
           { to: '/token-usage', label: 'Token Usage' },
           { to: '/code', label: 'Code' },
           { to: '/taste-audit', label: 'Taste Audit' },

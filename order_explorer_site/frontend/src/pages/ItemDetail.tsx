@@ -1,5 +1,9 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import RenameItem from '../components/ledger/RenameItem';
+import ItemPageNote from '../components/ledger/ItemPageNote';
+import ItemNote from '../components/ledger/ItemNote';
+import { samePurchase } from '../components/ledger/samePurchase';
 import axios from 'axios';
 import { fetchItemHistory, fetchAllCategories, updateItemCategory } from '../api';
 import type { Item } from '../api';
@@ -78,6 +82,7 @@ const ChartCard: React.FC<React.PropsWithChildren<{ title: string }>> = ({ title
 
 const ItemDetail: React.FC = () => {
   const { name } = useParams<{ name: string }>();
+  const navigate = useNavigate();
   const [history, setHistory] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
   const [sortField, setSortField] = useState<SortField>('date');
@@ -470,6 +475,19 @@ const ItemDetail: React.FC = () => {
       header: 'Source',
       render: (row) => <Badge tone="neutral">{row.source}</Badge>,
     },
+    {
+      key: 'note',
+      header: 'Note',
+      render: (row) => (
+        <ItemNote
+          orderId={row.order_id}
+          itemName={row.original_name ?? row.name ?? ''}
+          itemId={row.item_id}
+          note={row.note}
+          onSaved={(note) => setHistory((prev) => prev.map((h) => (samePurchase(h, row) ? { ...h, note } : h)))}
+        />
+      ),
+    },
   ];
 
   if (loading) {
@@ -492,7 +510,23 @@ const ItemDetail: React.FC = () => {
       <Link to="/items" className="mb-4 inline-block text-sm font-medium text-signal">
         ← Back to items
       </Link>
-      <PageHeader eyebrow="Ledger / Items" title={decodeURIComponent(name || '')} />
+      <PageHeader
+        eyebrow="Ledger / Items"
+        title={decodeURIComponent(name || '')}
+        actions={
+          <RenameItem
+            current={decodeURIComponent(name || '')}
+            originals={[...new Set(history.map((h) => h.original_name).filter((o): o is string => !!o))]}
+            onRenamed={(n) => navigate(`/items/${encodeURIComponent(n)}`, { replace: true })}
+          />
+        }
+      />
+      {history.some((h) => h.original_name && h.original_name !== h.name) && (
+        <p className="-mt-3 mb-4 text-xs text-muted">
+          Imported as {[...new Set(history.map((h) => h.original_name).filter((o) => o && o !== decodeURIComponent(name || '')))].join(' / ')}
+        </p>
+      )}
+      <ItemPageNote name={decodeURIComponent(name || '')} />
 
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatCard label="This month" value={`$${monthSpending.toFixed(2)}`} detail={`${monthPurchasesCount} purchase${monthPurchasesCount !== 1 ? 's' : ''}`} tone="amber" />

@@ -34,11 +34,15 @@ export default defineConfig({
       '/api/explorer': {
         target: 'http://localhost:8015',
         changeOrigin: true,
+        // Append the caller to X-Forwarded-For so the backends' access log
+        // (Security page) sees who is really calling, not this proxy.
+        xfwd: true,
         rewrite: (path) => path.replace(/^\/api\/explorer/, ''),
       },
       '/api/chatty': {
         target: 'http://localhost:8016',
         changeOrigin: true,
+        xfwd: true,
         ws: true,
       },
     },

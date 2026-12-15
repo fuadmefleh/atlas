@@ -26,8 +26,14 @@ const SOURCES: { id: ImportSource; label: string; accept: string; hint: string }
   {
     id: 'walmart',
     label: 'Walmart',
-    accept: '.xlsx,.pdf',
-    hint: 'The orders .xlsx export, or one order’s .pdf.',
+    accept: '.xlsx,.html,.htm,.pdf',
+    hint: 'The orders .xlsx export, the Orders & Invoices .html page, or one order’s .pdf.',
+  },
+  {
+    id: 'rocketmoney',
+    label: 'Rocket Money',
+    accept: '.csv',
+    hint: 'Transactions → Export (.csv). Re-importing or overlapping exports never adds a transaction twice.',
   },
   {
     id: 'generic',
@@ -162,7 +168,9 @@ const Import: React.FC = () => {
   };
 
   const columns = preview?.columns ?? [];
-  const canCommit = !!preview && preview.orders_found > 0 && !preview.mapping_error && busy === null;
+  const rm = preview?.source === 'rocketmoney' ? preview.rocketmoney : undefined;
+  const canCommit =
+    !!preview && preview.orders_found > 0 && !preview.mapping_error && busy === null && (!rm || preview.new_orders > 0 || rm.updated > 0);
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -339,11 +347,51 @@ const Import: React.FC = () => {
               >
                 {busy === 'commit'
                   ? 'Importing…'
-                  : `Import ${preview.orders_found} order${preview.orders_found === 1 ? '' : 's'}`}
+                  : rm
+                    ? preview.new_orders > 0
+                      ? `Import ${preview.new_orders} new transaction${preview.new_orders === 1 ? '' : 's'}`
+                      : rm.updated > 0
+                        ? `Update ${rm.updated} transaction${rm.updated === 1 ? '' : 's'}`
+                        : 'Nothing new to import'
+                    : `Import ${preview.orders_found} order${preview.orders_found === 1 ? '' : 's'}`}
               </button>
             </div>
           </div>
 
+          {rm ? (
+            <>
+              <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <Stat label="New transactions" value={preview.new_orders} tone="text-alert-green" />
+                <Stat
+                  label="Already imported"
+                  value={
+                    <>
+                      {preview.existing_orders}
+                      {rm.updated > 0 && <span className="ml-1.5 text-xs font-normal text-muted">{rm.updated} changed</span>}
+                    </>
+                  }
+                />
+                <Stat label="New spending" value={rm.new_spending} />
+                <Stat label="New spending total" value={money(preview.total_amount)} />
+              </div>
+              {preview.new_orders > 0 && (
+                <div className="mb-4 rounded-lg bg-surface-dim px-4 py-3 text-sm text-ink-dim">
+                  Of the {preview.new_orders} new transactions, <b className="text-ink">{rm.new_spending}</b> count as spending.
+                  Not counted: <b className="text-ink">{rm.new_transfers}</b> income, transfers &amp; card payments
+                  {rm.new_ignored > 0 && <>, <b className="text-ink">{rm.new_ignored}</b> marked ignored in Rocket Money</>}
+                  , and <b className="text-ink">{rm.new_covered}</b> Amazon/Walmart charges from months whose orders are already
+                  imported (those orders already count them). In months with no imported orders, Amazon/Walmart charges fill the gap.
+                </div>
+              )}
+              {preview.date_range && (
+                <p className="mb-4 text-sm text-muted">
+                  Transactions from {preview.date_range[0]} to {preview.date_range[1]}.
+                  {preview.existing_orders > 0 && ' Already-imported ones are refreshed from the file but keep any category you changed here.'}
+                </p>
+              )}
+            </>
+          ) : (
+          <>
           <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Stat label="New orders" value={preview.new_orders} tone="text-alert-green" />
             <Stat
@@ -364,11 +412,13 @@ const Import: React.FC = () => {
               {preview.existing_orders > 0 && ' Re-imported orders keep any categories you’ve already set.'}
             </p>
           )}
+          </>
+          )}
 
           {preview.error_count > 0 && (
             <details className="mb-4 rounded-lg bg-alert-amber/10 px-4 py-3 text-sm">
               <summary className="cursor-pointer font-semibold text-alert-amber">
-                {preview.error_count} row{preview.error_count === 1 ? '' : 's'} skipped
+                {preview.error_count} not imported
               </summary>
               <ul className="mt-2 space-y-1 text-ink-dim">
                 {preview.errors.map((e, i) => (
@@ -383,6 +433,10 @@ const Import: React.FC = () => {
 
           {preview.orders_found === 0 ? (
             <p className="text-sm text-muted">No orders found in this file.</p>
+          ) : rm && preview.new_orders === 0 ? (
+            <p className="text-sm text-muted">
+              Every transaction in this file is already imported{rm.updated > 0 ? `; ${rm.updated} changed in Rocket Money and can be refreshed` : ' — nothing to do'}.
+            </p>
           ) : (
             <div className="divide-y divide-line">
               {preview.sample.map((o) => {
@@ -422,9 +476,11 @@ const Import: React.FC = () => {
                   </div>
                 );
               })}
-              {preview.orders_found > preview.sample.length && (
+              {(rm ? preview.new_orders : preview.orders_found) > preview.sample.length && (
                 <p className="pt-3 text-sm text-muted">
-                  Showing {preview.sample.length} of {preview.orders_found} orders.
+                  {rm
+                    ? `Showing the newest ${preview.sample.length} of ${preview.new_orders} new transactions.`
+                    : `Showing ${preview.sample.length} of ${preview.orders_found} orders.`}
                 </p>
               )}
             </div>

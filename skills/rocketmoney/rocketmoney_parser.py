@@ -170,33 +170,30 @@ class RocketMoneyDB:
             return False
     
     def import_csv(self, csv_path: str) -> Dict[str, Any]:
-        """Parse and import a CSV file into the database.
-        
-        Args:
-            csv_path: Path to the CSV file
-            
-        Returns:
-            Dictionary with import statistics
-        """
-        result = self.parse_csv(csv_path)
-        
-        added = 0
-        duplicates = 0
-        
-        for transaction in result['transactions']:
-            if self.add_transaction(transaction, result['csv_filename']):
-                added += 1
-            else:
-                duplicates += 1
-        
+        """Import a CSV through the order explorer's deduplicating importer, so the
+        site and this skill never disagree about what's already been imported."""
+        import sys
+        backend = Path(__file__).resolve().parents[2] / "order_explorer_site" / "backend"
+        if str(backend) not in sys.path:
+            sys.path.insert(0, str(backend))
+        import rocketmoney
+
+        repo = Path(__file__).resolve().parents[2]
+        covered = rocketmoney.covered_months(repo / "data" / "amazon" / "amazon_orders.db",
+                                             repo / "data" / "walmart" / "walmart_orders.db")
+        self.conn.close()
+        try:
+            r = rocketmoney.run_import(self.db_path, Path(csv_path).read_bytes(), Path(csv_path).name, True, covered)
+        finally:
+            self._connect()
         return {
-            'csv_filename': result['csv_filename'],
-            'total_in_file': result['total_transactions'],
-            'added': added,
-            'duplicates': duplicates,
-            'skipped': result['skipped']
+            'csv_filename': Path(csv_path).name,
+            'total_in_file': r['orders_found'],
+            'added': r['new_orders'],
+            'duplicates': r['existing_orders'],
+            'skipped': r['error_count'],
         }
-    
+
     def get_all_transactions(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
         """Get all transactions from the database.
         

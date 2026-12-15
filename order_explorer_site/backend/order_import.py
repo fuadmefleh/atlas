@@ -37,7 +37,8 @@ WALMART_DB = _REPO_ROOT / "data" / "walmart" / "walmart_orders.db"
 GENERIC_DB = _REPO_ROOT / "data" / "generic" / "generic_orders.db"
 UPLOAD_ARCHIVE = _REPO_ROOT / "data" / "uploads"
 
-SOURCES = ("amazon", "walmart", "generic")
+SOURCES = ("amazon", "walmart", "generic", "rocketmoney")
+ROCKETMONEY_DB = _REPO_ROOT / "data" / "rocketmoney" / "rocketmoney_transactions.db"
 SAMPLE_ORDERS = 25
 
 # (order_data, items) pairs, the shape both skill parsers already produce.
@@ -336,13 +337,33 @@ def parse_walmart(path: Path) -> Tuple[List[ParsedOrder], List[Dict[str, Any]]]:
                     sum(i.get("total_price") or 0 for i in items), 2
                 )
         return orders, []
+    if suffix in (".html", ".htm"):
+        parsed = WalmartPDFParser.parse_invoice_html(str(path))
+        if not parsed:
+            raise OrderFileError(
+                "Couldn't find any Walmart invoices in this page. Upload the "
+                "\"Orders & Invoices\" HTML export."
+            )
+        orders: List[ParsedOrder] = []
+        errors: List[Dict[str, Any]] = []
+        for order, items, skipped in parsed:
+            if not items:
+                # Fully canceled: nothing was charged, so it isn't spending.
+                errors.append({
+                    "order_id": order["order_id"],
+                    "error": f"Canceled, nothing charged ({len(skipped)} item"
+                             f"{'' if len(skipped) == 1 else 's'}). Not imported.",
+                })
+                continue
+            orders.append((order, items))
+        return orders, errors
     if suffix == ".pdf":
         text = WalmartPDFParser.extract_text_from_pdf(str(path))
         order = WalmartPDFParser.parse_order_text(text, path.name)
         if not order.get("order_id"):
             raise OrderFileError("Couldn't find a Walmart order number in this PDF.")
         return [(order, WalmartPDFParser.parse_items(text))], []
-    raise OrderFileError("Walmart uploads must be the orders .xlsx or an order .pdf")
+    raise OrderFileError("Walmart uploads must be the orders .xlsx, the Orders & Invoices .html, or an order .pdf")
 
 
 # --------------------------------------------------------------------------
@@ -370,6 +391,9 @@ def _write_store(source: str, orders: List[ParsedOrder], file_name: str) -> int:
     written = 0
     try:
         cur = db.cursor
+        has_tip = any(o.get("tip") is not None for o, _ in orders)
+        if has_tip:
+            ensure_tip_column(db.conn)
         for order, items in orders:
             oid = order["order_id"]
             kept = {
@@ -379,6 +403,8 @@ def _write_store(source: str, orders: List[ParsedOrder], file_name: str) -> int:
             }
             order.setdefault("pdf_filename", file_name)
             db.insert_order(order, items)  # commits; replaces order + items
+            if has_tip:
+                cur.execute("UPDATE orders SET tip = ? WHERE order_id = ?", (order.get("tip"), oid))
             for name, cat in kept.items():
                 if cat:
                     cur.execute(
@@ -390,6 +416,14 @@ def _write_store(source: str, orders: List[ParsedOrder], file_name: str) -> int:
     finally:
         db.close()
     return written
+
+
+def ensure_tip_column(conn: sqlite3.Connection) -> None:
+    """Add orders.tip (driver tip, from Walmart invoice pages) if this DB predates it."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(orders)")}
+    if "tip" not in cols:
+        conn.execute("ALTER TABLE orders ADD COLUMN tip REAL")
+        conn.commit()
 
 
 def _write_generic(orders: List[Dict[str, Any]], file_name: str) -> int:
@@ -458,6 +492,17 @@ def run_import(
 ) -> Dict[str, Any]:
     if source not in SOURCES:
         raise OrderFileError(f"Unknown source '{source}'")
+
+    if source == "rocketmoney":
+        import rocketmoney
+        try:
+            res = rocketmoney.run_import(ROCKETMONEY_DB, path.read_bytes(), file_name, commit,
+                                         rocketmoney.covered_months(AMAZON_DB, WALMART_DB))
+        except rocketmoney.RocketMoneyFileError as e:
+            raise OrderFileError(str(e))
+        if commit:
+            _archive(path, source, file_name)
+        return res
 
     result: Dict[str, Any] = {"source": source, "file_name": file_name, "committed": False}
 

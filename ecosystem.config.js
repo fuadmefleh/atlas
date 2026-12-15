@@ -59,7 +59,10 @@ module.exports = {
       // Run `npm run build` in order_explorer_site/frontend before starting
       name: 'order-explorer-frontend',
       script: 'npx',
-      args: 'vite preview --host 0.0.0.0 --port 5173',
+      // --strictPort: fail instead of silently drifting to another port if
+      // 5175 is ever taken (this collided with an unrelated project's
+      // default-5173 dev server before; 5175 avoids that common default too)
+      args: 'vite preview --host 0.0.0.0 --port 5175 --strictPort',
       cwd: '/home/edgeworks-server/chatty/order_explorer_site/frontend',
       instances: 1,
       exec_mode: 'fork',

@@ -1,13 +1,14 @@
 """FastAPI app factory for the Atlas web API."""
 import asyncio
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.core.skills_manager import SkillsManager
 from src.managers import blog_writer, linkedin_writer
-from src.web import config, state
+from src.web import access_log, config, state
 from src.web.routers import (
     audio,
     blog,
@@ -32,6 +33,7 @@ from src.web.routers import (
     system,
     taste_audit,
     transcriptions,
+    two_factor_auth,
     trending,
     video_production,
     watchlist,
@@ -72,11 +74,26 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def log_access(request: Request, call_next):
+        # Every API request goes to the access log (Security page). Preflight
+        # OPTIONS requests carry no key and say nothing about who's calling.
+        if request.method == "OPTIONS":
+            return await call_next(request)
+        started = time.monotonic()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            access_log.record_request("atlas", request, status, int((time.monotonic() - started) * 1000))
+
     for router_module in (
         health, notes, transcriptions, audio, media, chat_media, watchlist, insights,
         reminders, requests_router, video_production, trending, webcam, memory_wiki,
         code_browser, system, gmail, whatsapp, linkedin, sessions, chat_ws, taste_audit,
-        png_stamp, blog, global_watch, linkedin_posts, s2v, imagegen, worldmap,
+        png_stamp, blog, global_watch, linkedin_posts, s2v, imagegen, worldmap, two_factor_auth,
     ):
         app.include_router(router_module.router)
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { api } from '../api';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, PieChart, Pie, Cell } from 'recharts';
 import type { PieLabelRenderProps } from 'recharts';
@@ -26,6 +26,7 @@ interface MonthlyData {
 }
 
 interface Order {
+  yearly?: boolean;
   id: string;
   original_id: string;
   date: string;
@@ -35,6 +36,7 @@ interface Order {
 }
 
 interface Item {
+  yearly?: boolean;
   name: string;
   price: number;
   quantity: number;
@@ -53,6 +55,12 @@ interface MonthDetails {
 const COLORS = ['#c89b3c', '#4fa8a0', '#d8603f', '#e8c478', '#6ea87a', '#8f7fd6'];
 const AXIS = { fontSize: 12, fill: '#8b8f92' };
 const TOOLTIP_STYLE = { background: '#1b2026', border: '1px solid #262c33', borderRadius: 8, color: '#e9e6dd' };
+
+// 'YYYY-13' is a year's Yearly period: expenses marked yearly, out of their month.
+const isYearly = (m: string) => m.endsWith('-13');
+const monthName = (m: string) => (isYearly(m) ? `${m.slice(0, 4)} · Yearly` : m);
+const inMonth = (m: string, x: { date: string; yearly?: boolean }) =>
+  isYearly(m) ? !!x.yearly && x.date?.startsWith(m.slice(0, 4)) : !x.yearly && x.date?.startsWith(m);
 
 const pieCategoryLabel = (props: PieLabelRenderProps) => {
   const { category, total } = props as unknown as { category: string; total: number };
@@ -109,11 +117,18 @@ const OrdersSubTable: React.FC<{ orders: Order[]; items: Item[] }> = ({ orders, 
   );
 };
 
-const MonthDetailPanel: React.FC<{ data: MonthlyData; details?: MonthDetails; loading: boolean }> = ({
-  data,
-  details,
-  loading,
-}) => {
+const MonthDetailPanel: React.FC<{
+  data: MonthlyData;
+  details?: MonthDetails;
+  loading: boolean;
+  onNeed: (month: string) => void;
+}> = ({ data, details, loading, onNeed }) => {
+  // Load from an effect, never during render: a state update while rendering
+  // re-renders the row, which asked again — an infinite loop that froze the page.
+  useEffect(() => {
+    onNeed(data.month);
+  }, [data.month, onNeed]);
+
   if (loading || !details) {
     return (
       <div className="py-10 text-center">
@@ -149,7 +164,12 @@ const MonthDetailPanel: React.FC<{ data: MonthlyData; details?: MonthDetails; lo
       {/* Charts */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Card padding={14}>
-          <h4 className="mb-3 font-mono text-xs uppercase tracking-wider text-muted">Spending by category</h4>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h4 className="m-0 font-mono text-xs uppercase tracking-wider text-muted">Spending by category</h4>
+            <Link to={`/breakdown?mode=month&at=${data.month}`} className="text-xs text-signal hover:underline">
+              All categories →
+            </Link>
+          </div>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
@@ -239,29 +259,40 @@ const Months: React.FC = () => {
       });
   }, []);
 
+  // Every month's details come from the same two lists; download them once.
+  const allDataRef = useRef<Promise<[Order[], Item[]]> | null>(null);
+  const requestedRef = useRef<Set<string>>(new Set());
+
   const ensureMonthDetails = useCallback((month: string) => {
-    setMonthDetails(prev => {
-      if (prev[month]) return prev;
-      setLoadingMonths(cur => new Set(cur).add(month));
-      Promise.all([
-        api.get<Order[]>('/orders'),
-        api.get<Item[]>('/items'),
-      ])
-        .then(([ordersRes, itemsRes]) => {
-          const filteredOrders = ordersRes.data.filter(o => o.date?.startsWith(month));
-          const filteredItems = itemsRes.data.filter(i => i.date?.startsWith(month));
-          setMonthDetails(cur => ({ ...cur, [month]: { orders: filteredOrders, items: filteredItems } }));
-        })
-        .catch(err => console.error('Failed to load month details', err))
-        .finally(() => {
-          setLoadingMonths(cur => {
-            const next = new Set(cur);
-            next.delete(month);
-            return next;
-          });
+    if (requestedRef.current.has(month)) return;
+    requestedRef.current.add(month);
+    setLoadingMonths(cur => new Set(cur).add(month));
+    if (!allDataRef.current) {
+      allDataRef.current = Promise.all([api.get<Order[]>('/orders'), api.get<Item[]>('/items')])
+        .then(([o, i]) => [o.data, i.data] as [Order[], Item[]]);
+      allDataRef.current.catch(() => { allDataRef.current = null; });
+    }
+    allDataRef.current
+      .then(([orders, items]) => {
+        setMonthDetails(cur => ({
+          ...cur,
+          [month]: {
+            orders: orders.filter(o => inMonth(month, o)),
+            items: items.filter(i => inMonth(month, i)),
+          },
+        }));
+      })
+      .catch(err => {
+        console.error('Failed to load month details', err);
+        requestedRef.current.delete(month); // allow a retry on next expand
+      })
+      .finally(() => {
+        setLoadingMonths(cur => {
+          const next = new Set(cur);
+          next.delete(month);
+          return next;
         });
-      return prev;
-    });
+      });
   }, []);
 
   if (loading) {
@@ -272,10 +303,18 @@ const Months: React.FC = () => {
     );
   }
 
-  const chartData = monthlyData.slice(0, 12).reverse();
+  const realMonths = monthlyData.filter(m => !isYearly(m.month));
+  const chartData = realMonths.slice(0, 12).reverse();
 
   const columns: TableColumn<MonthlyData>[] = [
-    { key: 'month', header: 'Month', primary: true, render: (d) => <span className="font-mono font-bold">{d.month}</span> },
+    {
+      key: 'month',
+      header: 'Month',
+      primary: true,
+      render: (d) => (
+        <span className={`font-mono font-bold ${isYearly(d.month) ? 'text-signal' : ''}`}>{monthName(d.month)}</span>
+      ),
+    },
     {
       key: 'total_spending',
       header: 'Total spending',
@@ -342,42 +381,44 @@ const Months: React.FC = () => {
         rows={monthlyData}
         rowKey={(d) => d.month}
         emptyTitle="No monthly data yet"
-        expandedContent={(d) => {
-          ensureMonthDetails(d.month);
-          return (
-            <MonthDetailPanel data={d} details={monthDetails[d.month]} loading={loadingMonths.has(d.month)} />
-          );
-        }}
+        expandedContent={(d) => (
+          <MonthDetailPanel
+            data={d}
+            details={monthDetails[d.month]}
+            loading={loadingMonths.has(d.month)}
+            onNeed={ensureMonthDetails}
+          />
+        )}
       />
 
       {/* Summary Stats */}
       <div className="mt-7 grid grid-cols-2 gap-4 sm:grid-cols-4">
         <Card className="text-center">
           <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-muted">Total months</div>
-          <div className="font-mono text-2xl font-bold text-alert-amber">{monthlyData.length}</div>
+          <div className="font-mono text-2xl font-bold text-alert-amber">{realMonths.length}</div>
         </Card>
         <Card className="text-center">
           <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-muted">Highest month</div>
           <div className="font-mono text-xl font-bold text-signal">
-            ${monthlyData.length > 0 ? Math.max(...monthlyData.map(m => m.total_spending)).toFixed(2) : '0.00'}
+            ${realMonths.length > 0 ? Math.max(...realMonths.map(m => m.total_spending)).toFixed(2) : '0.00'}
           </div>
           <div className="mt-1 text-xs text-muted">
-            {monthlyData.length > 0 ? monthlyData.reduce((max, m) => m.total_spending > max.total_spending ? m : max).month : 'N/A'}
+            {realMonths.length > 0 ? realMonths.reduce((max, m) => m.total_spending > max.total_spending ? m : max).month : 'N/A'}
           </div>
         </Card>
         <Card className="text-center">
           <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-muted">Lowest month</div>
           <div className="font-mono text-xl font-bold text-alert-red">
-            ${monthlyData.length > 0 ? Math.min(...monthlyData.map(m => m.total_spending)).toFixed(2) : '0.00'}
+            ${realMonths.length > 0 ? Math.min(...realMonths.map(m => m.total_spending)).toFixed(2) : '0.00'}
           </div>
           <div className="mt-1 text-xs text-muted">
-            {monthlyData.length > 0 ? monthlyData.reduce((min, m) => m.total_spending < min.total_spending ? m : min).month : 'N/A'}
+            {realMonths.length > 0 ? realMonths.reduce((min, m) => m.total_spending < min.total_spending ? m : min).month : 'N/A'}
           </div>
         </Card>
         <Card className="text-center">
           <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-muted">Avg per month</div>
           <div className="font-mono text-xl font-bold text-ink-dim">
-            ${monthlyData.length > 0 ? (monthlyData.reduce((sum, m) => sum + m.total_spending, 0) / monthlyData.length).toFixed(2) : '0.00'}
+            ${realMonths.length > 0 ? (realMonths.reduce((sum, m) => sum + m.total_spending, 0) / realMonths.length).toFixed(2) : '0.00'}
           </div>
         </Card>
       </div>

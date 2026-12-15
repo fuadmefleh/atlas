@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   WS_CHAT_URL,
   getStoredApiKey,
+  fetchTwoFactor,
   fetchChatSessions,
   fetchSessionMessages,
   deleteSession,
@@ -127,14 +128,24 @@ const Chat: React.FC = () => {
       backoffRef.current = RECONNECT_BASE_MS;
     };
 
+    let opened = false;
+    ws.addEventListener('open', () => {
+      opened = true;
+    });
+
     ws.onclose = () => {
       setConnected(false);
       setConnecting(false);
+      // A rejected key/session closes the socket before it opens, and the
+      // browser doesn't say why. One authenticated request settles it: a 401
+      // there sends the user to the login screen (see handleUnauthorized).
+      if (!opened) {
+        fetchTwoFactor().catch(() => {});
+      }
       if (!intentionalCloseRef.current) {
         const delay = backoffRef.current;
         backoffRef.current = Math.min(backoffRef.current * 2, RECONNECT_MAX_MS);
         reconnectTimerRef.current = setTimeout(() => {
-          // eslint-disable-next-line react-hooks/immutability -- connect is called in a deferred callback, after useCallback completes
           connect(sessionId, summary);
         }, delay);
       }
@@ -153,7 +164,6 @@ const Chat: React.FC = () => {
         if (data.type === 'session_loaded') {
           // Session context loaded — fetch and display its messages
           if (data.session_id !== null && data.message_count > 0) {
-            // eslint-disable-next-line react-hooks/immutability -- loadSessionMessages is called in a deferred event handler, after useCallback completes
             loadSessionMessages(data.session_id);
           }
         } else if (data.type === 'chunk') {

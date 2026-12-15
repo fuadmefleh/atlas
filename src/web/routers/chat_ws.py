@@ -4,9 +4,10 @@ import json
 import time
 from typing import Dict, Optional
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
-from src.web import config, state
+from src.web import access_log, config, state
+from src.web.auth import check_api_key
 from src.web.media_processing import _load_chat_attachment_context
 
 router = APIRouter(tags=["chat_ws"])
@@ -32,9 +33,15 @@ _WS_DISCONNECT = object()  # queue sentinel: the websocket has disconnected
 
 @router.websocket("/api/chatty/chat")
 async def websocket_chat(websocket: WebSocket, api_key: str = Query(default=""), session_id: str = Query(default="")):
-    if api_key != config.API_KEY:
-        await websocket.close(code=4401)
+    # Same lockout + constant-time check as the HTTP API, and logged, since
+    # the chat socket is as good as the key for an attacker.
+    try:
+        check_api_key(websocket, api_key)
+    except HTTPException as e:
+        access_log.record_request("atlas", websocket, e.status_code)
+        await websocket.close(code=4429 if e.status_code == 429 else 4401)
         return
+    access_log.record_request("atlas", websocket, 101)
 
     await websocket.accept()
 

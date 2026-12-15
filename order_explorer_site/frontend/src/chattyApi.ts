@@ -36,6 +36,25 @@ chattyApi.interceptors.request.use((config) => {
   return config;
 });
 
+/**
+ * The stored key/session was rejected (expired session, signed out from
+ * another device, or a bare key from outside once 2FA is on): forget it and
+ * reload, which lands on the login screen. Shared by both API clients.
+ */
+export function handleUnauthorized(): void {
+  if (!getStoredApiKey()) return;
+  clearStoredApiKey();
+  window.location.reload();
+}
+
+chattyApi.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error?.response?.status === 401) handleUnauthorized();
+    return Promise.reject(error);
+  },
+);
+
 // ── Notes ────────────────────────────────────────────────────────────────────
 export interface ChattyNote {
   id: string;
@@ -1745,3 +1764,70 @@ export const fetchRadar = async (): Promise<RadarInfo> => {
 };
 
 export default chattyApi;
+
+// ── Login & two-factor ───────────────────────────────────────────────────────
+
+export interface AuthSession {
+  id: number;
+  created: number;
+  expires: number;
+  last_used: number;
+  ip: string;
+  user_agent: string;
+}
+
+export interface TwoFactorOverview {
+  enabled: boolean;
+  enabled_since: number | null;
+  recovery_codes_left: number;
+  session_days: number;
+  current_session_id: number | null;
+  sessions: AuthSession[];
+}
+
+export interface TwoFactorSetup {
+  secret: string;
+  otpauth_uri: string;
+  qr: string;
+}
+
+/** Plain fetch, not chattyApi: a 401 here means "wrong key/code", not "signed out". */
+export async function login(apiKey: string, code: string): Promise<
+  { ok: true; token: string } | { ok: false; status: number; retryAfter?: number }
+> {
+  const res = await fetch(`${CHATTY_API_BASE}/api/chatty/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: apiKey, code }),
+  });
+  if (res.ok) return { ok: true, token: (await res.json()).token };
+  return { ok: false, status: res.status, retryAfter: Number(res.headers.get('Retry-After')) || undefined };
+}
+
+export async function fetchTwoFactorRequired(): Promise<boolean> {
+  const res = await fetch(`${CHATTY_API_BASE}/api/chatty/auth/status`);
+  return res.ok ? Boolean((await res.json()).two_factor) : false;
+}
+
+export const fetchTwoFactor = async () =>
+  (await chattyApi.get<TwoFactorOverview>('/api/chatty/auth/2fa')).data;
+export const startTwoFactorSetup = async () =>
+  (await chattyApi.post<TwoFactorSetup>('/api/chatty/auth/2fa/setup')).data;
+export const enableTwoFactor = async (code: string) =>
+  (await chattyApi.post<{ recovery_codes: string[]; token: string }>('/api/chatty/auth/2fa/enable', { code })).data;
+export const disableTwoFactor = async (code: string) =>
+  (await chattyApi.post('/api/chatty/auth/2fa/disable', { code })).data;
+export const revokeSession = async (id: number) =>
+  (await chattyApi.delete(`/api/chatty/auth/sessions/${id}`)).data;
+export const revokeOtherSessions = async () =>
+  (await chattyApi.post<{ revoked: number }>('/api/chatty/auth/sessions/revoke-others')).data;
+
+/** Best effort: end this browser's session server-side, then forget it. */
+export async function logout(): Promise<void> {
+  try {
+    await chattyApi.post('/api/chatty/auth/logout');
+  } catch {
+    /* already invalid or offline: forgetting it locally is what matters */
+  }
+  clearStoredApiKey();
+}

@@ -2,7 +2,7 @@ import sqlite3
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from collections import Counter
 
 # order_explorer_site/backend/database.py -> repo root
@@ -13,6 +13,220 @@ WALMART_DB = str(_REPO_ROOT / "data" / "walmart" / "walmart_orders.db")
 ROCKETMONEY_DB = str(_REPO_ROOT / "data" / "rocketmoney" / "rocketmoney_transactions.db")
 # Orders uploaded from any other store via the Import page (see order_import.py).
 GENERIC_DB = str(_REPO_ROOT / "data" / "generic" / "generic_orders.db")
+# Your names for items from imported orders (Amazon, Walmart, other stores). The
+# order databases keep the original names, so re-importing never undoes a rename.
+ITEM_RENAMES_DB = str(_REPO_ROOT / "data" / "ledger" / "item_renames.db")
+
+
+def _renames_conn(path=None):
+    path = path or ITEM_RENAMES_DB
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE IF NOT EXISTS item_renames (original TEXT PRIMARY KEY, name TEXT NOT NULL, updated TEXT)")
+    # Your note on one purchase line of an imported order, keyed by the site's order
+    # id (amazon_…, walmart_…, gen_…) and the item's imported name.
+    conn.execute("CREATE TABLE IF NOT EXISTS item_notes (order_id TEXT NOT NULL, item TEXT NOT NULL, "
+                 "note TEXT NOT NULL, updated TEXT, PRIMARY KEY (order_id, item))")
+    # Your note about an item as a whole (its page), keyed by the name it's shown under.
+    conn.execute("CREATE TABLE IF NOT EXISTS item_page_notes (name TEXT PRIMARY KEY COLLATE NOCASE, "
+                 "note TEXT NOT NULL, updated TEXT)")
+    return conn
+
+
+def get_item_page_note(name: str) -> Optional[str]:
+    if not Path(ITEM_RENAMES_DB).exists():
+        return None
+    conn = _renames_conn()
+    try:
+        r = conn.execute("SELECT note FROM item_page_notes WHERE name = ?", ((name or "").strip(),)).fetchone()
+        return r["note"] if r else None
+    finally:
+        conn.close()
+
+
+def set_item_page_note(name: str, note: str) -> Optional[str]:
+    """Note about an item as a whole (empty → none)."""
+    name, note = (name or "").strip(), (note or "").strip()
+    if not name:
+        raise ValueError("Which item?")
+    conn = _renames_conn()
+    try:
+        if note:
+            conn.execute("INSERT INTO item_page_notes (name, note, updated) VALUES (?, ?, ?) "
+                         "ON CONFLICT(name) DO UPDATE SET note = excluded.note, updated = excluded.updated",
+                         (name, note, datetime.now().isoformat(timespec="seconds")))
+        else:
+            conn.execute("DELETE FROM item_page_notes WHERE name = ?", (name,))
+        conn.commit()
+    finally:
+        conn.close()
+    return note or None
+
+
+def _move_item_page_note(conn, old: str, new: str) -> None:
+    """An item's note follows it to its new name (unless that name has one already,
+    or other items are still shown under the old name)."""
+    if not old or not new or old.lower() == new.lower():
+        return
+    if conn.execute("SELECT 1 FROM item_renames WHERE name = ?", (old,)).fetchone():
+        return
+    if conn.execute("SELECT 1 FROM item_page_notes WHERE name = ?", (new,)).fetchone():
+        return
+    conn.execute("UPDATE item_page_notes SET name = ? WHERE name = ?", (new, old))
+
+
+def load_item_notes(path=None) -> Dict[tuple, str]:
+    """(order id, imported item name) → your note on that purchase."""
+    path = path or ITEM_RENAMES_DB
+    if not Path(path).exists():
+        return {}
+    conn = _renames_conn(path)
+    try:
+        return {(r["order_id"], r["item"]): r["note"] for r in conn.execute("SELECT order_id, item, note FROM item_notes")}
+    finally:
+        conn.close()
+
+
+def set_item_note(order_id: str, item_name: str, note: str, item_id: Optional[int] = None) -> Dict[str, Any]:
+    """Note on one purchase line (empty → none). Bank charges keep it on the charge,
+    items typed in for a charge on that item, imported order items in item_notes
+    (keyed by their imported name, so renames and re-imports keep it)."""
+    order_id = (order_id or "").strip()
+    note = (note or "").strip()
+    if order_id.startswith("rm_"):
+        import rocketmoney
+        if item_id:
+            rocketmoney.set_item_note(ROCKETMONEY_DB, int(item_id), note)
+        else:
+            rocketmoney.update_transaction(ROCKETMONEY_DB, int(order_id[3:]), note=note)
+        return {"order_id": order_id, "note": note or None}
+    item_name = (item_name or "").strip()
+    if not order_id or not item_name:
+        raise ValueError("Which purchase? (order id and item name needed)")
+    conn = _renames_conn()
+    try:
+        if note:
+            conn.execute(
+                "INSERT INTO item_notes (order_id, item, note, updated) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(order_id, item) DO UPDATE SET note = excluded.note, updated = excluded.updated",
+                (order_id, item_name, note, datetime.now().isoformat(timespec="seconds")))
+        else:
+            conn.execute("DELETE FROM item_notes WHERE order_id = ? AND item = ?", (order_id, item_name))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"order_id": order_id, "note": note or None}
+
+
+def load_item_renames(path=None) -> Dict[str, str]:
+    """original item name → your name for it."""
+    path = path or ITEM_RENAMES_DB
+    if not Path(path).exists():
+        return {}
+    conn = _renames_conn(path)
+    try:
+        return {r["original"]: r["name"] for r in conn.execute("SELECT original, name FROM item_renames")}
+    finally:
+        conn.close()
+
+
+def rename_item(original: str, new_name: str) -> Dict[str, Any]:
+    """Show every purchase of ``original`` as ``new_name``; an empty name (or the
+    original itself) goes back to the imported name."""
+    original = (original or "").strip()
+    new_name = (new_name or "").strip()
+    if not original:
+        raise ValueError("Which item? (original name missing)")
+    conn = _renames_conn()
+    try:
+        row = conn.execute("SELECT name FROM item_renames WHERE original = ?", (original,)).fetchone()
+        old_shown = row["name"] if row else original
+        if not new_name or new_name == original:
+            conn.execute("DELETE FROM item_renames WHERE original = ?", (original,))
+        else:
+            conn.execute(
+                "INSERT INTO item_renames (original, name, updated) VALUES (?, ?, ?) "
+                "ON CONFLICT(original) DO UPDATE SET name = excluded.name, updated = excluded.updated",
+                (original, new_name, datetime.now().isoformat(timespec="seconds")),
+            )
+        _move_item_page_note(conn, old_shown, new_name or original)
+        conn.commit()
+    finally:
+        conn.close()
+    return {"original": original, "name": new_name or original}
+
+
+def _order_item_names() -> set:
+    names = set()
+    for path in (AMAZON_DB, WALMART_DB, GENERIC_DB):
+        conn = get_db_connection(path)
+        if not conn:
+            continue
+        try:
+            names.update(r[0] for r in conn.execute("SELECT DISTINCT item_name FROM order_items") if r[0])
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    return names
+
+
+def rename_everywhere(shown_name: str, new_name: str) -> Dict[str, int]:
+    """Rename every purchase shown as ``shown_name``, whatever it came from:
+    items from imported orders (kept as a rename, so re-imports don't undo it),
+    Rocket Money charges (your name for the charge) and items typed in for a charge."""
+    shown_name = (shown_name or "").strip()
+    new_name = (new_name or "").strip()
+    if not shown_name or not new_name:
+        raise ValueError("Need the item's current name and a new name")
+    counts = {"order_items": 0, "transactions": 0, "transaction_items": 0}
+    stored = _order_item_names()
+    for original in _names_for(shown_name):
+        if original in stored:
+            rename_item(original, new_name)
+            counts["order_items"] += 1
+    rconn = _renames_conn()
+    try:
+        _move_item_page_note(rconn, shown_name, new_name)
+        rconn.commit()
+    finally:
+        rconn.close()
+    conn = get_db_connection(ROCKETMONEY_DB)
+    if conn:
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)")}
+            if "site_name" in cols:
+                counts["transactions"] = conn.execute(
+                    "UPDATE transactions SET site_name = ? "
+                    "WHERE COALESCE(NULLIF(site_name, ''), NULLIF(custom_name, ''), name) = ?",
+                    (new_name, shown_name)).rowcount
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transaction_items'").fetchone():
+                counts["transaction_items"] = conn.execute(
+                    "UPDATE transaction_items SET name = ? WHERE name = ?", (new_name, shown_name)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+    if not any(counts.values()):
+        raise LookupError(f"No item called “{shown_name}”")
+    return counts
+
+
+def _names_for(shown_name: str) -> List[str]:
+    """The stored item names that appear as ``shown_name`` (itself, plus any renamed to it)."""
+    names = [shown_name] + [o for o, n in load_item_renames().items() if n == shown_name and o != shown_name]
+    return names
+
+def _rocketmoney_spending():
+    """Rocket Money transactions that count as spending, minus Amazon/Walmart charges
+    already itemized by imported orders (see rocketmoney.py)."""
+    import rocketmoney
+    try:
+        return rocketmoney.spending(ROCKETMONEY_DB, rocketmoney.covered_months(AMAZON_DB, WALMART_DB))
+    except Exception as e:
+        print(f"Rocket Money read failed: {e}")
+        return []
+
 
 def get_db_connection(db_path):
     if os.path.exists(db_path):
@@ -56,21 +270,17 @@ def get_all_orders() -> List[Dict[str, Any]]:
             })
         conn.close()
 
-    # Rocket Money
-    conn = get_db_connection(ROCKETMONEY_DB)
-    if conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, date, amount, name, category, 'RocketMoney' as source FROM transactions")
-        for row in cursor.fetchall():
-            orders.append({
-                "id": f"rm_{row['id']}",
-                "original_id": str(row['id']),
-                "date": row['date'],
-                "total": row['amount'],
-                "source": "RocketMoney",
-                "items_summary": row['name']
-            })
-        conn.close()
+    # Rocket Money: only what counts as spending (see rocketmoney.py)
+    for t in _rocketmoney_spending():
+        orders.append({
+            "id": t['oid'],
+            "original_id": str(t['id']),
+            "date": t['date'],
+            "total": t['amount'],
+            "source": "RocketMoney",
+            "items_summary": t['name'],
+            "yearly": bool(t['yearly'])
+        })
 
     # Other stores (uploaded)
     conn = get_db_connection(GENERIC_DB)
@@ -105,6 +315,8 @@ def get_all_orders() -> List[Dict[str, Any]]:
 
 def get_all_items() -> List[Dict[str, Any]]:
     items = []
+    renames = load_item_renames()
+    notes = load_item_notes()
 
     # Amazon
     conn = get_db_connection(AMAZON_DB)
@@ -119,7 +331,9 @@ def get_all_items() -> List[Dict[str, Any]]:
         """)
         for row in cursor.fetchall():
             items.append({
-                "name": row['item_name'],
+                "name": renames.get(row['item_name'], row['item_name']),
+                "original_name": row['item_name'],
+                "note": notes.get((f"amazon_{row['order_id']}", row['item_name'])),
                 "price": row['unit_price'],
                 "quantity": row['quantity'],
                 "total_price": row['total_price'],
@@ -143,7 +357,9 @@ def get_all_items() -> List[Dict[str, Any]]:
         """)
         for row in cursor.fetchall():
             items.append({
-                "name": row['item_name'],
+                "name": renames.get(row['item_name'], row['item_name']),
+                "original_name": row['item_name'],
+                "note": notes.get((f"walmart_{row['order_id']}", row['item_name'])),
                 "price": row['unit_price'],
                 "quantity": row['quantity'],
                 "total_price": row['total_price'],
@@ -155,23 +371,23 @@ def get_all_items() -> List[Dict[str, Any]]:
             })
         conn.close()
 
-    # Rocket Money (Treating transactions as items)
-    conn = get_db_connection(ROCKETMONEY_DB)
-    if conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, date, amount, name, category FROM transactions")
-        for row in cursor.fetchall():
+    # Rocket Money: each spending transaction is one item, or its typed-in items
+    import rocketmoney
+    for t in _rocketmoney_spending():
+        for line in rocketmoney.lines_of(t):
             items.append({
-                "name": row['name'],
-                "price": row['amount'],
-                "quantity": 1,
-                "total_price": row['amount'],
-                "category": row['category'],
-                "date": row['date'],
+                "name": line['name'],
+                "price": round(line['amount'] / line['qty'], 2) if line['qty'] else line['amount'],
+                "quantity": line['qty'],
+                "total_price": line['amount'],
+                "category": line['category'],
+                "date": t['date'],
                 "source": "RocketMoney",
-                "order_id": f"rm_{row['id']}"
+                "order_id": t['oid'],
+                "item_id": line['item_id'],
+                "note": line.get('note'),
+                "yearly": bool(t['yearly'])
             })
-        conn.close()
 
     # Other stores (uploaded)
     conn = get_db_connection(GENERIC_DB)
@@ -185,7 +401,9 @@ def get_all_items() -> List[Dict[str, Any]]:
         """)
         for row in cursor.fetchall():
             items.append({
-                "name": row['item_name'],
+                "name": renames.get(row['item_name'], row['item_name']),
+                "original_name": row['item_name'],
+                "note": notes.get((f"gen_{row['id']}", row['item_name'])),
                 "price": row['unit_price'],
                 "quantity": row['quantity'],
                 "total_price": row['total_price'],
@@ -250,6 +468,8 @@ def get_order_items(order_id: str) -> List[Dict[str, Any]]:
         return []
 
     items = []
+    renames = load_item_renames()
+    notes = load_item_notes()
     
     if source == "Amazon":
         conn = get_db_connection(AMAZON_DB)
@@ -261,7 +481,9 @@ def get_order_items(order_id: str) -> List[Dict[str, Any]]:
             """, (original_id,))
             for row in cursor.fetchall():
                  items.append({
-                    "name": row['item_name'],
+                    "name": renames.get(row['item_name'], row['item_name']),
+                    "original_name": row['item_name'],
+                "note": notes.get((order_id, row['item_name'])),
                     "price": row['unit_price'],
                     "quantity": row['quantity'],
                     "total_price": row['total_price'],
@@ -281,7 +503,9 @@ def get_order_items(order_id: str) -> List[Dict[str, Any]]:
             """, (original_id,))
             for row in cursor.fetchall():
                  items.append({
-                    "name": row['item_name'],
+                    "name": renames.get(row['item_name'], row['item_name']),
+                    "original_name": row['item_name'],
+                "note": notes.get((order_id, row['item_name'])),
                     "price": row['unit_price'],
                     "quantity": row['quantity'],
                     "total_price": row['total_price'],
@@ -293,22 +517,24 @@ def get_order_items(order_id: str) -> List[Dict[str, Any]]:
             conn.close()
 
     elif source == "RocketMoney":
-         conn = get_db_connection(ROCKETMONEY_DB)
-         if conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT name, amount, category FROM transactions WHERE id = ?", (original_id,))
-            row = cursor.fetchone()
-            if row:
+        import rocketmoney
+        try:
+            t = rocketmoney.get_transaction(ROCKETMONEY_DB, int(original_id), {})
+        except (LookupError, ValueError):
+            t = None
+        if t:
+            for line in rocketmoney.lines_of(t):
                 items.append({
-                    "name": row['name'],
-                    "price": row['amount'],
-                    "quantity": 1,
-                    "total_price": row['amount'],
-                    "category": row['category'],
+                    "name": line['name'],
+                    "price": round(line['amount'] / line['qty'], 2) if line['qty'] else line['amount'],
+                    "quantity": line['qty'],
+                    "total_price": line['amount'],
+                    "category": line['category'],
                     "source": "RocketMoney",
-                    "order_id": order_id
+                    "order_id": order_id,
+                    "item_id": line['item_id'],
+                    "note": line.get('note'),
                 })
-            conn.close()
 
     elif source == "Generic":
         conn = get_db_connection(GENERIC_DB)
@@ -321,7 +547,9 @@ def get_order_items(order_id: str) -> List[Dict[str, Any]]:
             """, (original_id,))
             for row in cursor.fetchall():
                 items.append({
-                    "name": row['item_name'],
+                    "name": renames.get(row['item_name'], row['item_name']),
+                    "original_name": row['item_name'],
+                "note": notes.get((order_id, row['item_name'])),
                     "price": row['unit_price'],
                     "quantity": row['quantity'],
                     "total_price": row['total_price'],
@@ -456,7 +684,8 @@ def get_monthly_breakdown() -> List[Dict[str, Any]]:
     for order in all_orders:
         date = order.get('date', '')
         if date:
-            month = date[:7]  # YYYY-MM
+            # A yearly expense goes in its year's 13th "month" (YYYY-13), not the month it was charged.
+            month = f"{date[:4]}-13" if order.get('yearly') else date[:7]  # YYYY-MM
             if month not in monthly_data:
                 monthly_data[month] = {
                     'month': month,
@@ -477,7 +706,7 @@ def get_monthly_breakdown() -> List[Dict[str, Any]]:
     for item in all_items:
         date = item.get('date', '')
         if date:
-            month = date[:7]
+            month = f"{date[:4]}-13" if item.get('yearly') else date[:7]
             if month in monthly_data:
                 category = item.get('category', 'Unknown')
                 monthly_data[month]['categories'][category] += item.get('total_price', 0)
@@ -866,6 +1095,7 @@ def get_all_categories() -> List[str]:
 def update_item_category(item_name: str, new_category: str) -> bool:
     """Update the category of ALL instances of an item across all databases"""
     total_updated = 0
+    names = _names_for(item_name)  # a renamed item is stored under its original name
     
     # Update Amazon
     conn = get_db_connection(AMAZON_DB)
@@ -873,8 +1103,8 @@ def update_item_category(item_name: str, new_category: str) -> bool:
         try:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE order_items SET category = ? WHERE item_name = ?",
-                (new_category, item_name)
+                f"UPDATE order_items SET category = ? WHERE item_name IN ({','.join('?' * len(names))})",
+                (new_category, *names)
             )
             conn.commit()
             total_updated += cursor.rowcount
@@ -890,8 +1120,8 @@ def update_item_category(item_name: str, new_category: str) -> bool:
         try:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE order_items SET category = ? WHERE item_name = ?",
-                (new_category, item_name)
+                f"UPDATE order_items SET category = ? WHERE item_name IN ({','.join('?' * len(names))})",
+                (new_category, *names)
             )
             conn.commit()
             total_updated += cursor.rowcount
@@ -907,12 +1137,19 @@ def update_item_category(item_name: str, new_category: str) -> bool:
         try:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE transactions SET category = ? WHERE name = ?",
+                "UPDATE transactions SET category = ? "
+                "WHERE COALESCE(NULLIF(site_name, ''), NULLIF(custom_name, ''), name) = ?",
                 (new_category, item_name)
             )
+            n = cursor.rowcount
+            has_items = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transaction_items'").fetchone()
+            if has_items:  # items typed in for a transaction
+                cursor.execute("UPDATE transaction_items SET category = ? WHERE name = ?", (new_category, item_name))
+                n += cursor.rowcount
             conn.commit()
-            total_updated += cursor.rowcount
-            print(f"Updated {cursor.rowcount} items in RocketMoney DB")
+            total_updated += n
+            print(f"Updated {n} items in RocketMoney DB")
         except Exception as e:
             print(f"Error updating RocketMoney category: {e}")
         finally:
@@ -924,8 +1161,8 @@ def update_item_category(item_name: str, new_category: str) -> bool:
         try:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE order_items SET category = ? WHERE item_name = ?",
-                (new_category, item_name)
+                f"UPDATE order_items SET category = ? WHERE item_name IN ({','.join('?' * len(names))})",
+                (new_category, *names)
             )
             conn.commit()
             total_updated += cursor.rowcount
@@ -936,3 +1173,72 @@ def update_item_category(item_name: str, new_category: str) -> bool:
     
     print(f"Total items updated: {total_updated}")
     return total_updated > 0
+
+
+def _order_money_rows():
+    """(date, total, subtotal, tax, tip) for every store order.
+
+    subtotal/tax are None when the source file didn't break the order down
+    (older Walmart spreadsheet exports, other-store uploads).
+    """
+    rows = []
+    for path, has_tip_col in ((AMAZON_DB, False), (WALMART_DB, True)):
+        conn = get_db_connection(path)
+        if not conn:
+            continue
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(orders)")}
+            tip_sql = "tip" if has_tip_col and "tip" in cols else "NULL"
+            for r in conn.execute(
+                f"SELECT order_date, total_amount, subtotal, tax, shipping, {tip_sql} AS tip FROM orders"
+            ):
+                total = r["total_amount"] or 0.0
+                if total <= 0:
+                    # Some exports leave Order Total blank; rebuild it from the parts we have.
+                    total = sum(v or 0.0 for v in (r["subtotal"], r["tax"], r["shipping"], r["tip"]))
+                rows.append((r["order_date"] or "", total, r["subtotal"], r["tax"], r["tip"]))
+        finally:
+            conn.close()
+    conn = get_db_connection(GENERIC_DB)
+    if conn:
+        try:
+            for r in conn.execute("SELECT order_date, total_amount FROM orders"):
+                rows.append((r["order_date"] or "", r["total_amount"] or 0.0, None, None, None))
+        finally:
+            conn.close()
+    return rows
+
+
+def get_spending_breakdown() -> Dict[str, Any]:
+    """Subtotal / taxes / fees / tips / total for this month, this year and all time.
+
+    Orders without a subtotal+tax breakdown still count toward ``total``; their
+    amount is reported as ``unbroken`` so the parts always add up to the total.
+    """
+    now = datetime.now()
+    periods = {"month": now.strftime("%Y-%m"), "year": now.strftime("%Y"), "all": ""}
+    out = {
+        k: {"subtotal": 0.0, "tax": 0.0, "fees": 0.0, "tip": 0.0, "unbroken": 0.0,
+            "total": 0.0, "orders": 0, "orders_unbroken": 0}
+        for k in periods
+    }
+    for date, total, subtotal, tax, tip in _order_money_rows():
+        for key, prefix in periods.items():
+            if not date.startswith(prefix):
+                continue
+            b = out[key]
+            b["orders"] += 1
+            b["total"] += total
+            if subtotal is not None and tax is not None:
+                tip = tip or 0.0
+                b["subtotal"] += subtotal
+                b["tax"] += tax
+                b["tip"] += tip
+                b["fees"] += max(total - subtotal - tax - tip, 0.0)
+            else:
+                b["unbroken"] += total
+                b["orders_unbroken"] += 1
+    for b in out.values():
+        for k in ("subtotal", "tax", "fees", "tip", "unbroken", "total"):
+            b[k] = round(b[k], 2)
+    return {"current_month": periods["month"], "current_year": periods["year"], **out}

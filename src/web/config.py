@@ -106,14 +106,27 @@ S2V_JOBS_DIR = PROJECT_ROOT / "data" / "s2v_jobs"
 S2V_SUBJECTS_DIR = PROJECT_ROOT / "data" / "s2v_subjects"
 
 # ── Image Generation (FLUX.2 [klein] on ComfyUI @ manchubox) ────────────────
-# Same on-demand ComfyUI as S2V (COMFY_LAUNCHER_URL / COMFY_URL above). FLUX.2
-# needs the whole GPU, so imagegen_api sends {"exclusive_gpu": true} to the
-# launcher, which stops the resident llama-server (~26 GB) for the job and
-# restarts it when ComfyUI goes idle. See deploy/manchubox/.
+# Same on-demand ComfyUI as S2V (COMFY_LAUNCHER_URL / COMFY_URL above).
+#
+# A render does NOT normally claim the whole GPU. imagegen_api only sends
+# {"exclusive_gpu": true} above EXCLUSIVE_GPU_PIXEL_THRESHOLD (2 MP), which no
+# resolution offered below reaches — so in practice every configured size runs
+# alongside the resident LLM and chat stays up. See imagegen_api's own table.
+#
+# Measured end-to-end 2026-08-19 at 1024x1024, resident vLLM (Qwen3.6-27B-AWQ,
+# --gpu-memory-utilization 0.70, ~36 GB): peak 38.8 GB of 49.1, ~9.8 GB still
+# free, llama_paused never set, 41s including ComfyUI cold start. The reason the
+# footprint is so much smaller than the model sizes below suggest is
+# COMFY_EXTRA_ARGS' `--reserve-vram 12`, which forces most weights out to system
+# RAM. That is also why a render takes ~37s warm rather than single digits.
 IMAGEGEN_DEFAULT_RESOLUTION = os.getenv("IMAGEGEN_DEFAULT_RESOLUTION", "1024x1024")
-# Label -> (width, height) for EmptyFlux2LatentImage / Flux2Scheduler. With
-# llama paused the full 48 GB A6000 is free, so ~1 MP resolutions run with
-# headroom (klein-9b fp8 ~9 GB + Qwen3-8B fp8 encoder ~8.5 GB + VAE).
+# Label -> (width, height) for EmptyFlux2LatentImage / Flux2Scheduler. Sizes are a
+# hard allowlist: routers/imagegen.py rejects anything else with a 400, and callers
+# (e.g. SpeqForge's services/imagegen.py) deliberately do not fall back on a 400,
+# so an unlisted size is a hard failure rather than a slow success. Adding one means
+# changing both sides. Unpaused headroom is what the measurement above covers;
+# non-offloaded the stack would be ~18 GB (klein-9b fp8 ~9 GB + Qwen3-8B fp8
+# encoder ~8.5 GB + VAE).
 IMAGEGEN_RESOLUTIONS = {
     "1024x1024": (1024, 1024),
     "1024x1536": (1024, 1536),

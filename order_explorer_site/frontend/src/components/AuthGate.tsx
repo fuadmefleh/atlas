@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
-import { getStoredApiKey, setStoredApiKey, CHATTY_API_BASE } from '../chattyApi';
+import { getStoredApiKey, setStoredApiKey, CHATTY_API_BASE, login, fetchTwoFactorRequired } from '../chattyApi';
 import Card from './ui/Card';
 import Input from './ui/form/Input';
 import { NAV_GROUPS, navColorTextClass } from './layout/nav-config';
@@ -20,11 +20,14 @@ type HealthState = 'checking' | 'online' | 'offline';
 const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
   const [apiKey, setApiKey] = useState(getStoredApiKey);
   const [inputKey, setInputKey] = useState('');
+  const [code, setCode] = useState('');
+  const [needsCode, setNeedsCode] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [retryAfter, setRetryAfter] = useState(0);
   const [health, setHealth] = useState<HealthState>('checking');
   const inputId = useId();
+  const codeId = useId();
 
   useEffect(() => {
     if (apiKey) return;
@@ -36,6 +39,11 @@ const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
       .catch(() => {
         if (!cancelled) setHealth('offline');
       });
+    fetchTwoFactorRequired()
+      .then((required) => {
+        if (!cancelled) setNeedsCode(required);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -55,18 +63,20 @@ const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`${CHATTY_API_BASE}/api/chatty/notes`, {
-        headers: { 'X-API-Key': inputKey },
-      });
-      if (res.status === 429) {
-        const seconds = Number(res.headers.get('Retry-After')) || 60;
+      const res = await login(inputKey.trim(), code.trim());
+      if (res.ok) {
+        // A session token, used exactly where the bare key used to go.
+        setStoredApiKey(res.token);
+        setApiKey(res.token);
+      } else if (res.status === 429) {
+        const seconds = res.retryAfter || 60;
         setRetryAfter(seconds);
         setError(`Too many attempts — locked for ${seconds}s.`);
       } else if (res.status === 401) {
-        setError('Invalid key — try again.');
+        setCode('');
+        setError(needsCode ? 'Key or code is wrong — try again.' : 'Invalid key — try again.');
       } else {
-        setStoredApiKey(inputKey);
-        setApiKey(inputKey);
+        setError(`Sign-in failed (HTTP ${res.status}).`);
       }
     } catch {
       setError('Cannot reach the Atlas API server. Make sure it is running on port 8016.');
@@ -115,7 +125,9 @@ const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
       </div>
 
       <Card padding="44px 40px" className="w-full max-w-[380px] text-center">
-        <p className="mb-5 font-mono text-xs uppercase tracking-wider text-muted">Enter access key</p>
+        <p className="mb-5 font-mono text-xs uppercase tracking-wider text-muted">
+          {needsCode ? 'Access key + authenticator code' : 'Enter access key'}
+        </p>
         <form onSubmit={handleSubmit} className="flex flex-col gap-3.5 text-left">
           <label htmlFor={inputId} className="sr-only">
             API key
@@ -130,6 +142,24 @@ const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
             autoFocus
             disabled={retryAfter > 0}
           />
+          {needsCode && (
+            <>
+              <label htmlFor={codeId} className="sr-only">
+                Authenticator code
+              </label>
+              <Input
+                id={codeId}
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="6-digit code (or recovery code)"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                className="text-center font-mono tracking-widest"
+                disabled={retryAfter > 0}
+              />
+            </>
+          )}
           {error && (
             <p className="text-sm text-alert-red" role="alert">
               {error}
@@ -137,7 +167,7 @@ const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
           )}
           <button
             type="submit"
-            disabled={loading || !inputKey || retryAfter > 0}
+            disabled={loading || !inputKey || (needsCode && !code.trim()) || retryAfter > 0}
             className="w-full rounded-lg bg-alert-amber p-3 text-sm font-bold text-white disabled:bg-surface-dim disabled:text-muted"
           >
             {retryAfter > 0 ? `Locked (${retryAfter}s)` : loading ? 'Checking…' : 'Unlock'}

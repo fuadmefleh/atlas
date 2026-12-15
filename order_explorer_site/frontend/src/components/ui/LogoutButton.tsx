@@ -1,10 +1,10 @@
-import { clearStoredApiKey } from '../../chattyApi';
+import { logout } from '../../chattyApi';
 
 const LogoutButton: React.FC = () => (
   <button
     type="button"
-    onClick={() => {
-      clearStoredApiKey();
+    onClick={async () => {
+      await logout();
       window.location.reload();
     }}
     aria-label="Lock session"

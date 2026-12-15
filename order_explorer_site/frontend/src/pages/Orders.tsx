@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { fetchOrders, fetchOrderItems } from '../api';
+import ItemNote from '../components/ledger/ItemNote';
+import { samePurchase } from '../components/ledger/samePurchase';
 import type { Order, Item } from '../api';
 import {
   Chart as ChartJS,
@@ -43,7 +45,8 @@ const OrderItemsPanel: React.FC<{
   order: Order;
   itemsCache: Record<string, Item[]>;
   onNeedItems: (orderId: string) => void;
-}> = ({ order, itemsCache, onNeedItems }) => {
+  onNoteSaved: (orderId: string, item: Item, note: string | null) => void;
+}> = ({ order, itemsCache, onNeedItems, onNoteSaved }) => {
   useEffect(() => {
     onNeedItems(order.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -63,6 +66,15 @@ const OrderItemsPanel: React.FC<{
                 <span className="font-mono text-muted">${item.price}</span> x {item.quantity} ={' '}
                 <span className="font-mono font-semibold text-ink">${item.total_price}</span>
                 <span className="ml-2 text-xs text-muted">({item.category})</span>
+                {item.name !== 'Discounts & adjustments' && (
+                  <ItemNote
+                    orderId={item.order_id}
+                    itemName={item.original_name ?? item.name ?? ''}
+                    itemId={item.item_id}
+                    note={item.note}
+                    onSaved={(note) => onNoteSaved(order.id, item, note)}
+                  />
+                )}
               </li>
             ))}
           </ul>
@@ -255,7 +267,14 @@ const Orders: React.FC = () => {
         rows={sortedOrders}
         rowKey={(o) => o.id}
         expandedContent={(o) => (
-          <OrderItemsPanel order={o} itemsCache={orderItems} onNeedItems={handleNeedItems} />
+          <OrderItemsPanel
+            order={o}
+            itemsCache={orderItems}
+            onNeedItems={handleNeedItems}
+            onNoteSaved={(oid, item, note) =>
+              setOrderItems((cur) => ({ ...cur, [oid]: (cur[oid] || []).map((i) => (samePurchase(i, item) ? { ...i, note } : i)) }))
+            }
+          />
         )}
         emptyTitle="No orders yet"
       />

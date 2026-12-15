@@ -556,6 +556,133 @@ class WalmartOrderDB:
             self.conn.close()
 
 
+# --- Walmart "Orders & Invoices" HTML export ------------------------------
+# The export bundles printed invoices, one <section class="wie-invoice"> per
+# order. Items are tiles (data-testid="itemtile-stack") grouped under headings
+# such as "3 items delivered", "2 unavailable items" or "Sorry, we had to cancel
+# these items."; only charged items are kept, so they sum to the order Subtotal.
+
+_HTML_MONEY = re.compile(r'-?\$\s?([\d,]+\.\d{2})')
+# Headings that start a run of items Walmart did not charge for.
+_HTML_EXCLUDE_HEAD = re.compile(
+    r'^(\d+\s+(unavailable|canceled|cancelled)\s+items?|Sorry, we had to cancel.*|Canceled on\b.*|You canceled.*)$',
+    re.IGNORECASE)
+# Headings that start a run of charged items.
+_HTML_INCLUDE_HEAD = re.compile(
+    r'^\d+\s+(items?(\s+delivered)?|shopped|substituted|weight adjusted)$', re.IGNORECASE)
+# Shipment headings ("Delivered Sat, Nov 28, 9:19am", "Arrives today, 1pm-3pm").
+# A bare "Delivered" is a progress-tracker step label, not a heading.
+_HTML_SHIPMENT_HEAD = re.compile(
+    r'^(Delivered|Arrives|Shipped|Picked up|Ready for pickup|Preparing)\s+\S.*$', re.IGNORECASE)
+# Per-tile markers for a single uncharged item.
+_HTML_TILE_SKIP = {'Canceled', 'Cancelled', 'Unavailable'}
+
+
+def _html_money(s: Optional[str]) -> Optional[float]:
+    m = _HTML_MONEY.search(s or '')
+    return float(m.group(1).replace(',', '')) if m else None
+
+
+def _html_summary_value(lines: List[str], label: str) -> Optional[float]:
+    """Amount after the LAST line matching ``label`` (the totals block is last)."""
+    pat = re.compile(label)
+    for i in range(len(lines) - 1, -1, -1):
+        if pat.match(lines[i]):
+            for nxt in lines[i + 1:i + 4]:
+                v = _html_money(nxt)
+                if v is not None:
+                    return v
+    return None
+
+
+def _parse_invoice_section(sec, file_name: str):
+    from bs4 import NavigableString
+
+    text_lines = sec.get_text('\n', strip=True).split('\n')
+    order_id = None
+    for line in text_lines:
+        m = re.match(r'Order#\s*([\d-]+)', line)
+        if m:
+            order_id = m.group(1)
+            break
+    order_id = order_id or sec.get('data-order-number')
+    if not order_id:
+        return None
+
+    order_date = None
+    h1 = sec.find('h1')
+    if h1:
+        m = re.search(r'([A-Z][a-z]{2} \d{1,2}, \d{4})', h1.get_text(' ', strip=True))
+        if m:
+            order_date = datetime.strptime(m.group(1), '%b %d, %Y').strftime('%Y-%m-%d')
+
+    tiles = sec.select('[data-testid=itemtile-stack]')
+    tile_ids = {id(t) for t in tiles}
+    items: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    status: Optional[str] = None
+    excluded = False
+    for node in sec.descendants:
+        if id(node) in tile_ids:
+            lines = node.get_text('\n', strip=True).split('\n')
+            name_el = node.select_one('[data-testid=productName]')
+            name = name_el.get_text(' ', strip=True) if name_el else lines[0]
+            qty = 1
+            for line in lines:
+                m = re.match(r'Qty\s+(\d+)', line)
+                if m:
+                    qty = int(m.group(1))
+                    break
+            price_el = node.select_one('[data-testid=line-price]')
+            price = (_html_money(price_el.get_text(' ', strip=True)) if price_el else None) or 0.0
+            own_mark = next((line for line in lines if line in _HTML_TILE_SKIP), None)
+            own_skip = own_mark is not None
+            item = {
+                'name': name[:200],
+                'quantity': qty,
+                'total_price': round(price, 2),
+                'unit_price': round(price / qty, 2) if qty else round(price, 2),
+                'delivery_status': own_mark if (own_skip and not excluded) else status,
+            }
+            (skipped if (excluded or own_skip) else items).append(item)
+            continue
+        if not isinstance(node, NavigableString):
+            continue
+        t = node.strip()
+        if not t or len(t) > 120 or any(id(p) in tile_ids for p in node.parents):
+            continue
+        if _HTML_EXCLUDE_HEAD.match(t):
+            excluded = True
+            status = 'Canceled' if 'cancel' in t.lower() else 'Unavailable'
+        elif _HTML_INCLUDE_HEAD.match(t):
+            excluded = False
+        elif _HTML_SHIPMENT_HEAD.match(t) and len(t) < 80:
+            status = t
+            excluded = False
+
+    subtotal = _html_summary_value(text_lines, r'^Subtotal(\s*\(.*\))?$')
+    tax = _html_summary_value(text_lines, r'^Taxes$')
+    total = _html_summary_value(text_lines, r'^Total$')
+    tip = _html_summary_value(text_lines, r'^Driver tip$') or 0.0
+    if subtotal is None:
+        subtotal = round(sum(i['total_price'] for i in items), 2)
+    if total is None:
+        total = round(subtotal + (tax or 0.0), 2)
+    order_data = {
+        'order_id': order_id,
+        'order_date': order_date,
+        'total_amount': total,
+        'subtotal': subtotal,
+        'tax': tax,
+        # Total includes the driver tip; delivery/express fees are what's left.
+        'tip': round(tip, 2),
+        'shipping': round(max(total - subtotal - (tax or 0.0) - tip, 0.0), 2),
+        'pdf_filename': file_name,
+        'raw_text': '',
+    }
+    return order_data, items, skipped
+
+
 class WalmartPDFParser:
     """Parser for Walmart order PDFs and XLSX files."""
     
@@ -821,6 +948,29 @@ class WalmartPDFParser:
             
         except Exception as e:
             raise Exception(f"Failed to parse XLSX file: {str(e)}")
+
+    @staticmethod
+    def parse_invoice_html(html_path: str) -> List[tuple]:
+        """Parse Walmart's "Orders & Invoices" HTML export.
+
+        Returns a list of (order_data, items, skipped_items) per order, where
+        skipped_items are canceled/unavailable lines that were not charged.
+        """
+        from bs4 import BeautifulSoup
+
+        raw = Path(html_path).read_bytes()
+        try:
+            soup = BeautifulSoup(raw, 'lxml')
+        except Exception:  # lxml not installed
+            soup = BeautifulSoup(raw, 'html.parser')
+        sections = soup.select('section.wie-invoice') or [soup]
+        name = Path(html_path).name
+        out = []
+        for sec in sections:
+            parsed = _parse_invoice_section(sec, name)
+            if parsed:
+                out.append(parsed)
+        return out
 
     @staticmethod
     def parse_multirow_xlsx(xlsx_path: str) -> List[tuple[Dict[str, Any], List[Dict[str, Any]]]]:

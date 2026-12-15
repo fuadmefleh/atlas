@@ -9,6 +9,10 @@ import Orders from './pages/Orders';
 import Items from './pages/Items';
 import ItemDetail from './pages/ItemDetail';
 import Months from './pages/Months';
+import Breakdown from './pages/Breakdown';
+import Transactions from './pages/Transactions';
+import Trash from './pages/Trash';
+import ScanReceipt from './pages/ScanReceipt';
 import Years from './pages/Years';
 import Categories from './pages/Categories';
 import Vendors from './pages/Vendors';
@@ -17,6 +21,8 @@ import Budget from './pages/Budget';
 import Recurring from './pages/Recurring';
 import Export from './pages/Export';
 import Import from './pages/Import';
+import Analytics from './pages/Analytics';
+import Security from './pages/Security';
 import ExerciseDashboard from './pages/ExerciseDashboard';
 import ExerciseList from './pages/ExerciseList';
 import ExerciseDetail from './pages/ExerciseDetail';
@@ -66,10 +72,16 @@ function RoutedApp() {
       <ErrorBoundary key={pathname}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/analytics" element={<Analytics />} />
+          <Route path="/security" element={<Security />} />
           <Route path="/orders" element={<Orders />} />
           <Route path="/items" element={<Items />} />
           <Route path="/items/:name" element={<ItemDetail />} />
           <Route path="/months" element={<Months />} />
+          <Route path="/breakdown" element={<Breakdown />} />
+          <Route path="/transactions" element={<Transactions />} />
+          <Route path="/transactions/trash" element={<Trash />} />
+          <Route path="/scan" element={<ScanReceipt />} />
           <Route path="/years" element={<Years />} />
           <Route path="/categories" element={<Categories />} />
           <Route path="/vendors" element={<Vendors />} />

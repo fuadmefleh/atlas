@@ -9,3 +9,27 @@ exported in the environment.
 import os
 
 os.environ.setdefault("CHATTY_WEB_API_KEY", "test-api-key-not-a-real-secret")
+
+# Keep test requests out of the real access log (data/security/access_log.db).
+import tempfile  # noqa: E402
+
+os.environ["ATLAS_ACCESS_LOG_DB"] = os.path.join(
+    tempfile.mkdtemp(prefix="atlas-access-log-"), "access_log.db"
+)
+
+# Same for two-factor state (data/security/auth.db): tests must never enroll or
+# create sessions against the real file.
+os.environ["ATLAS_AUTH_DB"] = os.path.join(tempfile.mkdtemp(prefix="atlas-auth-"), "auth.db")
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_auth_lockout():
+    """Per-IP lockout counters live in process memory; every TestClient shares
+    the peer 'testclient', so bad-key tests would otherwise lock each other out
+    depending on which tests happen to run back to back."""
+    from src.web import state
+    state._auth_failures.clear()
+    state._auth_locked_until.clear()
+    yield

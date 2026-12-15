@@ -8,6 +8,18 @@
    as plain hex here (not inside @theme) so toggling .dark flips every
    Tailwind utility instantly via var() indirection — see the @theme block. */
 :root {
+  /* Chart series (dataviz reference palette, validated against --surface:
+     adjacent CVD ΔE >= 8, normal-vision ΔE >= 15). Fixed order; never cycle. */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --series-other: #a3a9ab;
+  --series-overhead: #cfd4d2;
   --bg: #f5f6f4;
   --surface: #ffffff;
   --surface-dim: #eceeea;
@@ -48,6 +60,16 @@
 }
 
 .dark {
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --series-other: #6b767c;
+  --series-overhead: #434d53;
   --bg: #12161a;
   --surface: #1b2126;
   --surface-dim: #232a30;

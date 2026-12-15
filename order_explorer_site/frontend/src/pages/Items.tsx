@@ -1,8 +1,11 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import axios from 'axios';
-import { fetchItems, fetchAllCategories, updateItemCategory } from '../api';
-import type { Item } from '../api';
+import { fetchItems, fetchAllCategories, updateItemCategory, fetchSpendingBreakdown } from '../api';
+import type { Item, SpendingBreakdown, SpendingBucket } from '../api';
 import { Link, useSearchParams } from 'react-router-dom';
+import RenameItem from '../components/ledger/RenameItem';
+import ItemNote from '../components/ledger/ItemNote';
+import { samePurchase } from '../components/ledger/samePurchase';
 import PageHeader from '../components/ui/PageHeader';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
@@ -30,13 +33,69 @@ interface IndexedItem {
   key: string;
 }
 
-const StatCard: React.FC<{ label: string; value: string; sub?: string }> = ({ label, value, sub }) => (
-  <Card>
-    <div className="mb-2.5 font-mono text-[11px] uppercase tracking-wider text-muted">{label}</div>
-    <div className="font-mono text-2xl font-bold text-alert-amber">{value}</div>
-    {sub && <div className="mt-1 text-xs text-muted">{sub}</div>}
-  </Card>
-);
+const usd = (n: number) => `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const BREAKDOWN_ROWS: { key: keyof SpendingBucket; label: string }[] = [
+  { key: 'subtotal', label: 'Subtotal' },
+  { key: 'tax', label: 'Taxes' },
+  { key: 'fees', label: 'Delivery & fees' },
+  { key: 'tip', label: 'Tips' },
+  { key: 'unbroken', label: 'Not broken down' },
+];
+
+const SpendingBreakdownCard: React.FC<{ data: SpendingBreakdown }> = ({ data }) => {
+  const periods: { label: string; b: SpendingBucket }[] = [
+    { label: 'This month', b: data.month },
+    { label: 'This year', b: data.year },
+    { label: 'All time', b: data.all },
+  ];
+  const showUnbroken = periods.some((p) => p.b.unbroken > 0);
+  const rows = BREAKDOWN_ROWS.filter((r) => r.key !== 'unbroken' || showUnbroken);
+  return (
+    <Card className="mb-7 overflow-x-auto">
+      <table className="w-full min-w-[420px] text-sm">
+        <thead>
+          <tr className="border-b border-line">
+            <th className="py-2 pr-4 text-left font-mono text-[11px] font-normal uppercase tracking-wider text-muted">Spending</th>
+            {periods.map((p) => (
+              <th key={p.label} className="py-2 pl-4 text-right font-mono text-[11px] font-normal uppercase tracking-wider text-muted">
+                {p.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.key} className="border-b border-line/60">
+              <td className="py-2 pr-4 text-ink-dim">{r.label}</td>
+              {periods.map((p) => (
+                <td key={p.label} className="py-2 pl-4 text-right font-mono text-ink">{usd(p.b[r.key] as number)}</td>
+              ))}
+            </tr>
+          ))}
+          <tr>
+            <td className="pt-3 pr-4 font-semibold text-ink">Total</td>
+            {periods.map((p) => (
+              <td key={p.label} className="pt-3 pl-4 text-right font-mono text-lg font-bold text-alert-amber">{usd(p.b.total)}</td>
+            ))}
+          </tr>
+          <tr>
+            <td className="pr-4 text-xs text-muted">Orders</td>
+            {periods.map((p) => (
+              <td key={p.label} className="pl-4 text-right text-xs text-muted">{p.b.orders.toLocaleString()}</td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+      {showUnbroken && (
+        <p className="mt-3 text-xs text-muted">
+          “Not broken down” is orders whose export only gave a total (older Walmart spreadsheets, other-store uploads), so
+          their tax and tip can’t be split out.
+        </p>
+      )}
+    </Card>
+  );
+};
 
 const pageBtnClass = (active: boolean, disabled: boolean): string =>
   `min-w-[38px] rounded-md px-3 py-1.5 text-sm font-semibold ${
@@ -55,6 +114,7 @@ const Items: React.FC = () => {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [tempCategory, setTempCategory] = useState<string>('');
   const [updating, setUpdating] = useState(false);
+  const [breakdown, setBreakdown] = useState<SpendingBreakdown | null>(null);
 
   const ITEMS_PER_PAGE = 100;
   const currentPage = parseInt(searchParams.get('page') || '1', 10);
@@ -67,6 +127,9 @@ const Items: React.FC = () => {
     fetchAllCategories().then(categories => {
       setAvailableCategories(categories);
     });
+    fetchSpendingBreakdown()
+      .then(setBreakdown)
+      .catch(err => console.error('Failed to load spending breakdown', err));
   }, []);
 
   // Debounce filter input
@@ -138,23 +201,6 @@ const Items: React.FC = () => {
     });
   }, []);
 
-  const { monthSpending, yearSpending, allTimeSpending, monthItemsCount, yearItemsCount } = useMemo(() => {
-    const now = new Date();
-    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const currentYear = `${now.getFullYear()}`;
-
-    const monthItems = items.filter(item => item.date?.startsWith(currentMonth));
-    const yearItems = items.filter(item => item.date?.startsWith(currentYear));
-
-    return {
-      monthSpending: monthItems.reduce((sum, item) => sum + (item.total_price || 0), 0),
-      yearSpending: yearItems.reduce((sum, item) => sum + (item.total_price || 0), 0),
-      allTimeSpending: items.reduce((sum, item) => sum + (item.total_price || 0), 0),
-      monthItemsCount: monthItems.length,
-      yearItemsCount: yearItems.length
-    };
-  }, [items]);
-
   const { sortedItems, totalFilteredCount, totalPages } = useMemo(() => {
     const filteredItems = items.filter(item =>
       item.name && item.name.toLowerCase().includes(debouncedFilter.toLowerCase())
@@ -214,9 +260,29 @@ const Items: React.FC = () => {
       header: 'Item name',
       primary: true,
       render: ({ item }) => (
-        <Link to={`/items/${encodeURIComponent(item.name || '')}`} className="font-medium text-signal hover:underline">
-          {item.name || 'Unknown'}
-        </Link>
+        <span className="inline-flex flex-wrap items-center gap-y-1">
+          <Link to={`/items/${encodeURIComponent(item.name || '')}`} className="font-medium text-signal hover:underline">
+            {item.name || 'Unknown'}
+          </Link>
+          {item.name && (
+            <RenameItem
+              compact
+              current={item.name}
+              originals={item.original_name ? [item.original_name] : []}
+              onRenamed={(newName) =>
+                // Every purchase shown under the old name now carries the new one.
+                setItems((prev) => prev.map((i) => (i.name === item.name ? { ...i, name: newName } : i)))
+              }
+            />
+          )}
+          <ItemNote
+            orderId={item.order_id}
+            itemName={item.original_name ?? item.name}
+            itemId={item.item_id}
+            note={item.note}
+            onSaved={(note) => setItems((prev) => prev.map((i) => (samePurchase(i, item) ? { ...i, note } : i)))}
+          />
+        </span>
       ),
     },
     {
@@ -296,12 +362,7 @@ const Items: React.FC = () => {
     <div className="mx-auto max-w-[1200px] px-4 py-6 md:px-6">
       <PageHeader eyebrow="Ledger / Items" title="Items" />
 
-      <div className="mb-7 grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <StatCard label="This month" value={`$${monthSpending.toFixed(2)}`} sub={`${monthItemsCount} items`} />
-        <StatCard label="This year" value={`$${yearSpending.toFixed(2)}`} sub={`${yearItemsCount} items`} />
-        <StatCard label="All time" value={`$${allTimeSpending.toFixed(2)}`} sub={`${items.length} items`} />
-        <StatCard label="Avg item price" value={`$${items.length > 0 ? (allTimeSpending / items.length).toFixed(2) : '0.00'}`} />
-      </div>
+      {breakdown && <SpendingBreakdownCard data={breakdown} />}
 
       <Card>
         <Input

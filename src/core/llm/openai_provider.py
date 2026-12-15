@@ -31,6 +31,25 @@ def _usage_from_response(response) -> Optional[Usage]:
     )
 
 
+def _merge_system_messages(messages: List[Dict]) -> List[Dict]:
+    """Fold every system message into a single leading one.
+
+    Some chat templates (e.g. Qwen on vLLM) reject any system message that
+    isn't the very first message ("System message must be at the beginning."),
+    but callers legitimately stack several (base prompt + memory context).
+    """
+    system_idx = [
+        i for i, m in enumerate(messages)
+        if isinstance(m, dict) and m.get("role") == "system"
+    ]
+    if not system_idx or system_idx == [0]:
+        return messages
+    parts = [messages[i].get("content") for i in system_idx]
+    merged = "\n\n".join(str(p) for p in parts if p)
+    rest = [m for i, m in enumerate(messages) if i not in set(system_idx)]
+    return [{"role": "system", "content": merged}] + rest
+
+
 class OpenAIProvider(LLMProvider):
     def __init__(self, api_key: str, base_url: Optional[str], model: str, supports_vision: bool = True):
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
@@ -63,6 +82,7 @@ class OpenAIProvider(LLMProvider):
         self, messages: List[Dict], *, response_format: str = "text",
         temperature: Optional[float] = None,
     ) -> LLMResponse:
+        messages = _merge_system_messages(messages)
         kwargs = dict(model=self.model, messages=messages, **self._temperature_kwargs(temperature))
         if response_format == "json":
             kwargs["response_format"] = {"type": "json_object"}
@@ -84,6 +104,7 @@ class OpenAIProvider(LLMProvider):
         self, messages: List[Dict], tools: List[Dict], *,
         tool_choice: str = "auto", temperature: Optional[float] = None,
     ) -> LLMResponse:
+        messages = _merge_system_messages(messages)
         kwargs = dict(model=self.model, messages=messages, **self._temperature_kwargs(temperature))
         if tools:
             kwargs["tools"] = tools
@@ -111,6 +132,7 @@ class OpenAIProvider(LLMProvider):
         self, messages: List[Dict], tools: List[Dict], *,
         tool_choice: str = "auto", temperature: Optional[float] = None,
     ) -> AsyncIterator[StreamChunk]:
+        messages = _merge_system_messages(messages)
         kwargs = dict(
             model=self.model, messages=messages, stream=True,
             stream_options={"include_usage": True}, **self._temperature_kwargs(temperature),

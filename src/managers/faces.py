@@ -120,6 +120,22 @@ def delete_photo(person: str, filename: str) -> None:
     _rebuild_cache()
 
 
+def rename_person(old: str, new: str) -> dict:
+    """Rename a person's folder. Error if ``new`` sanitizes empty or already exists."""
+    try:
+        src = FACES_DIR / _safe_person(old)
+        dst = FACES_DIR / _safe_person(new)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if dst.exists():
+        return {"ok": False, "error": "a person with that name already exists"}
+    if not src.is_dir():
+        return {"ok": False, "error": "person not found"}
+    src.rename(dst)
+    _rebuild_cache()
+    return {"ok": True}
+
+
 def add_photo(person: str, jpeg: bytes, crop: bool = False) -> dict:
     """Save a reference photo for ``person``.
 

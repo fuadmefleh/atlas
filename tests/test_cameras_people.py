@@ -48,6 +48,25 @@ def test_add_person_photo_calls_faces(client, monkeypatch):
     assert calls == {"name": "Fuad", "len": 8}
 
 
+def test_rename_endpoint_calls_through(client, monkeypatch):
+    c, auth, faces = client
+    seen = {}
+    monkeypatch.setattr(faces, "rename_person",
+                        lambda o, n: seen.update(old=o, new=n) or {"ok": True})
+    r = c.post("/api/chatty/cameras/people/Fuad/rename", json={"new_name": "Fuad M"}, **auth)
+    assert r.status_code == 200, r.text
+    assert seen == {"old": "Fuad", "new": "Fuad M"}
+
+
+def test_rename_endpoint_error_400(client, monkeypatch):
+    c, auth, faces = client
+    monkeypatch.setattr(faces, "rename_person",
+                        lambda o, n: {"ok": False, "error": "name already exists"})
+    r = c.post("/api/chatty/cameras/people/A/rename", json={"new_name": "B"}, **auth)
+    assert r.status_code == 400
+    assert "already exists" in r.json()["detail"]
+
+
 def test_add_person_photo_bad_image_400(client, monkeypatch):
     c, auth, faces = client
     monkeypatch.setattr(faces, "add_photo",

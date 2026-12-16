@@ -1,7 +1,7 @@
 """Cameras page API: eufy snapshots, live view, clips, events, and chat describe."""
 import re
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
 from src.managers import eufy, faces
@@ -139,6 +139,14 @@ def add_person_from_event(name: str, event_id: int):
     result = faces.add_photo(name, path.read_bytes())
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "could not add face"))
+    return result
+
+
+@router.post("/people/{name}/rename", dependencies=[Depends(require_api_key)])
+def rename_person(name: str, new_name: str = Body(..., embed=True)):
+    result = faces.rename_person(name, new_name)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "could not rename"))
     return result
 
 

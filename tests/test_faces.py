@@ -42,6 +42,26 @@ def test_list_and_delete_people(tmp_faces):
     assert faces.list_people() == []
 
 
+def test_rename_person_moves_folder(tmp_faces):
+    (faces.FACES_DIR / "Fuad").mkdir(parents=True)
+    (faces.FACES_DIR / "Fuad" / "a.jpg").write_bytes(b"x")
+    assert faces.rename_person("Fuad", "Fuad M")["ok"] is True
+    assert [p["name"] for p in faces.list_people()] == ["Fuad M"]
+    assert (faces.FACES_DIR / "Fuad M" / "a.jpg").read_bytes() == b"x"
+
+
+def test_rename_person_to_existing_errors(tmp_faces):
+    for n in ("A", "B"):
+        (faces.FACES_DIR / n).mkdir(parents=True)
+    assert faces.rename_person("A", "B")["ok"] is False
+    assert sorted(p["name"] for p in faces.list_people()) == ["A", "B"]
+
+
+def test_rename_person_empty_name_errors(tmp_faces):
+    (faces.FACES_DIR / "A").mkdir(parents=True)
+    assert faces.rename_person("A", "///")["ok"] is False
+
+
 def test_identify_fail_soft(monkeypatch):
     monkeypatch.setattr(faces, "available", lambda: False)
     assert run(faces.identify(b"x")) == (None, 1.0)

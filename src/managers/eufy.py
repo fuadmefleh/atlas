@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
+import numpy as np
 import websockets
 
 from src.core import config as core_config
@@ -46,6 +47,19 @@ WAKE_SECONDS = 40         # wait this long for a sleeping camera's first frames
 SNAPSHOT_WINDOW = 2.5     # seconds of video to collect for a still (needs a keyframe)
 CLIP_SECONDS = 20
 MOTION_DEBOUNCE = 45      # ignore repeat motion on one camera within this window
+
+# Atlas-side continuous watch (wired cameras only).
+WATCH_FPS = 2                    # frames/sec decoded from the live stream
+WATCH_SCALE = 320                # decode width (px) for the diff/vision frames
+WATCH_DIFF_THRESHOLD = 8.0       # mean grayscale change (0-255) that counts as motion
+WATCH_VISION_MIN_INTERVAL = 8    # min seconds between vision calls per camera
+WATCH_ALERT_COOLDOWN = 60        # min seconds between alerts of one class per camera
+WATCH_STALL_SECONDS = 30         # no frame for this long → restart the pipeline
+CONFIRM_WINDOW = 3.0             # a class must repeat within this window to confirm
+CONFIRM_FRAMES = 2               # how many sightings confirm a detection
+ALERT_CLASSES = {c.strip().upper() for c in
+                 os.getenv("EUFY_ALERT_CLASSES", "person,vehicle,package").split(",")
+                 if c.strip()}
 
 # Detection events worth a snapshot + alert, mapped to a human label.
 DETECTION_EVENTS = {
@@ -93,6 +107,73 @@ def parse_classification(content: str) -> tuple[str, str]:
         if kw in low:
             return (label, text)
     return ("NONE", text)
+
+
+def watch_targets(cameras: Dict[str, Any], override: Optional[List[str]]) -> List[str]:
+    """Which cameras Atlas watches continuously: the override if given, else the
+    wired ones (battery is None)."""
+    if override:
+        return list(override)
+    return [sn for sn, c in cameras.items() if c.get("battery") is None]
+
+
+def _gray_small(jpeg: bytes, size: int = 64) -> np.ndarray:
+    """Decode a JPEG to a small grayscale float array for cheap diffing."""
+    from io import BytesIO
+
+    from PIL import Image
+    img = Image.open(BytesIO(jpeg)).convert("L").resize((size, size))
+    return np.asarray(img, dtype=float)
+
+
+def frame_diff(a: np.ndarray, b: Optional[np.ndarray]) -> float:
+    """Mean absolute grayscale difference (0-255). No previous frame → large,
+    so the first frame of a stream always passes the gate."""
+    if b is None:
+        return 255.0
+    return float(np.mean(np.abs(a - b)))
+
+
+def iter_jpegs(buf: bytearray) -> List[bytes]:
+    """Pop every complete JPEG (SOI 0xFFD8 … EOI 0xFFD9) out of ``buf`` in place,
+    leaving any partial trailing frame in the buffer."""
+    out: List[bytes] = []
+    while True:
+        start = buf.find(b"\xff\xd8")
+        if start < 0:
+            break
+        end = buf.find(b"\xff\xd9", start + 2)
+        if end < 0:
+            del buf[:start]      # drop leading junk, keep the partial frame
+            break
+        out.append(bytes(buf[start:end + 2]))
+        del buf[:end + 2]
+    return out
+
+
+class ConfirmTracker:
+    """Requires a class to be seen ``needed`` times within ``window`` seconds
+    before it alerts, then suppresses repeats for ``cooldown`` seconds."""
+
+    def __init__(self, window: float = CONFIRM_WINDOW, needed: int = CONFIRM_FRAMES,
+                 cooldown: float = WATCH_ALERT_COOLDOWN) -> None:
+        self.window = window
+        self.needed = needed
+        self.cooldown = cooldown
+        self._seen: Dict[str, List[float]] = {}
+        self._last_alert: Dict[str, float] = {}
+
+    def offer(self, label: str, now: float) -> bool:
+        if now - self._last_alert.get(label, -1e9) < self.cooldown:
+            return False
+        seen = [t for t in self._seen.get(label, []) if now - t < self.window]
+        seen.append(now)
+        self._seen[label] = seen
+        if len(seen) >= self.needed:
+            self._last_alert[label] = now
+            self._seen[label] = []
+            return True
+        return False
 
 
 # ── storage ──────────────────────────────────────────────────────────────────

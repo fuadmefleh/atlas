@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 FACES_DIR = eufy.DATA_DIR / "faces"
 ENC_FILE = FACES_DIR / "encodings.pkl"
 FACE_MATCH_TOLERANCE = float(os.getenv("FACE_MATCH_TOLERANCE", "0.5"))
+# When promoting a detection into a reference, crop to the face plus this much
+# of the face's own size as margin on each side (keeps hair/chin context).
+FACE_CROP_MARGIN = float(os.getenv("FACE_CROP_MARGIN", "0.4"))
 
 _SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
 _IMG_EXT = {".jpg", ".jpeg", ".png"}
@@ -48,6 +51,34 @@ def _safe_person(name: str) -> str:
 
 def _enc_path():
     return FACES_DIR / "encodings.pkl"
+
+
+def _largest_face(locs) -> Tuple[int, int, int, int]:
+    """Pick the biggest ``(top, right, bottom, left)`` box by area."""
+    return max(locs, key=lambda b: (b[1] - b[3]) * (b[2] - b[0]))
+
+
+def _crop_to_box(jpeg: bytes, box, margin: float) -> bytes:
+    """Crop ``jpeg`` to ``box`` (top, right, bottom, left) padded by ``margin``×
+    the face size on each side, clamped to the image. Returns JPEG bytes."""
+    from PIL import Image
+    img = Image.open(BytesIO(jpeg)).convert("RGB")
+    w, h = img.size
+    top, right, bottom, left = box
+    pad_x = int((right - left) * margin)
+    pad_y = int((bottom - top) * margin)
+    left = max(0, left - pad_x)
+    top = max(0, top - pad_y)
+    right = min(w, right + pad_x)
+    bottom = min(h, bottom + pad_y)
+    # guard against an empty/degenerate box
+    if right <= left:
+        left, right = 0, w
+    if bottom <= top:
+        top, bottom = 0, h
+    out = BytesIO()
+    img.crop((left, top, right, bottom)).save(out, format="JPEG")
+    return out.getvalue()
 
 
 def _best_match(known_encs, known_names, enc, tolerance: float) -> Tuple[Optional[str], float]:
@@ -89,8 +120,13 @@ def delete_photo(person: str, filename: str) -> None:
     _rebuild_cache()
 
 
-def add_photo(person: str, jpeg: bytes) -> dict:
-    """Save a reference photo for ``person`` if it contains exactly one face."""
+def add_photo(person: str, jpeg: bytes, crop: bool = False) -> dict:
+    """Save a reference photo for ``person``.
+
+    Without ``crop`` the photo must contain exactly one face. With ``crop``
+    (used when promoting a detection), the largest detected face is cropped
+    out and saved; no face at all is an error.
+    """
     if not available():
         return {"ok": False, "faces": 0, "error": "face recognition unavailable"}
     try:
@@ -104,7 +140,11 @@ def add_photo(person: str, jpeg: bytes) -> dict:
     except Exception as e:  # noqa: BLE001
         logger.exception("faces: add_photo decode failed")
         return {"ok": False, "faces": 0, "error": str(e)}
-    if len(locs) != 1:
+    if crop:
+        if not locs:
+            return {"ok": False, "faces": 0, "error": "no face found to crop"}
+        jpeg = _crop_to_box(jpeg, _largest_face(locs), FACE_CROP_MARGIN)
+    elif len(locs) != 1:
         return {"ok": False, "faces": len(locs),
                 "error": "need exactly one face in the photo"}
     d = FACES_DIR / safe

@@ -19,6 +19,7 @@ import base64
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -48,6 +49,7 @@ WAKE_SECONDS = 40         # wait this long for a sleeping camera's first frames
 SNAPSHOT_WINDOW = 2.5     # seconds of video to collect for a still (needs a keyframe)
 CLIP_SECONDS = 20
 MOTION_DEBOUNCE = 45      # ignore repeat motion on one camera within this window
+EUFY_SNAPSHOT_HISTORY = int(os.getenv("EUFY_SNAPSHOT_HISTORY", "200"))  # archived snaps kept per camera
 
 # Atlas-side continuous watch (wired cameras only).
 WATCH_FPS = 2                    # frames/sec decoded from the live stream
@@ -512,9 +514,10 @@ class EufyClient:
                     caption = _person_caption(matched, name, detail)
                 else:
                     caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+            archived = _archive_snapshot(sn, snap)
             record_event(sn, name, kind if alert else label,
-                         snapshot=snap.name if snap else "", clip=clip.name if clip else "",
-                         who=who)
+                         snapshot=archived or (snap.name if snap else ""),
+                         clip=clip.name if clip else "", who=who)
             if alert:
                 await notify_photo(snap, caption)
         except Exception:  # noqa: BLE001
@@ -710,7 +713,9 @@ class EufyClient:
             caption = _person_caption(matched, name, detail)
         else:
             caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
-        record_event(sn, name, kind, snapshot=snap.name if snap else "", clip=clip_name, who=who)
+        archived = _archive_snapshot(sn, snap)
+        record_event(sn, name, kind, snapshot=archived or (snap.name if snap else ""),
+                     clip=clip_name, who=who)
         await notify_photo(snap, caption)
 
     async def classify_image(self, jpeg: bytes, name: str = "") -> tuple[str, str]:
@@ -778,6 +783,32 @@ class EufyClient:
 
 
 # ffmpeg helpers (blocking is fine; the buffers are already in memory) ----------
+
+def _prune_snapshots(sn: str, keep: int) -> None:
+    """Keep only the ``keep`` newest archived ``{sn}-*.jpg`` snapshots."""
+    try:
+        archived = sorted(SNAP_DIR.glob(f"{sn}-*.jpg"),
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for p in archived[keep:]:
+        with suppress(OSError):
+            p.unlink()
+
+
+def _archive_snapshot(sn: str, snap_path: Optional[Path]) -> Optional[str]:
+    """Copy a detection's snapshot to a timestamped archive name, pruning the
+    camera's history to EUFY_SNAPSHOT_HISTORY. Returns the archived filename."""
+    if not snap_path:
+        return None
+    try:
+        dest = SNAP_DIR / f"{sn}-{int(time.time() * 1000)}.jpg"
+        shutil.copyfile(snap_path, dest)
+    except OSError:
+        return None
+    _prune_snapshots(sn, EUFY_SNAPSHOT_HISTORY)
+    return dest.name
+
 
 def _write_frame(h264: bytes, out: Path) -> Optional[Path]:
     if not h264:

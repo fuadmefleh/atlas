@@ -302,3 +302,30 @@ def test_direct_person_label_gets_scene_detail(eufy_tmp, monkeypatch):
         await client._on_detection("T1", "Person")   # direct eufy label, no ambiguous frames
         assert caps and "A person is at the door." in caps[0] and "Fuad" in caps[0]
     run(main())
+
+
+# ── per-detection snapshot archive (Task 3) ──────────────────────────────────
+
+def test_prune_snapshots_keeps_newest(eufy_tmp):
+    import os
+    eufy.SNAP_DIR.mkdir(parents=True, exist_ok=True)
+    (eufy.SNAP_DIR / "T1.jpg").write_bytes(b"live")        # live snapshot: must survive
+    (eufy.SNAP_DIR / "T2-1.jpg").write_bytes(b"other-cam") # other camera: must survive
+    for i in range(5):
+        p = eufy.SNAP_DIR / f"T1-{i}.jpg"
+        p.write_bytes(b"x")
+        os.utime(p, (i, i))
+    eufy._prune_snapshots("T1", keep=2)
+    names = sorted(f.name for f in eufy.SNAP_DIR.iterdir())
+    assert "T1.jpg" in names and "T2-1.jpg" in names
+    assert sorted(n for n in names if n.startswith("T1-")) == ["T1-3.jpg", "T1-4.jpg"]
+
+
+def test_archive_snapshot_copies_and_returns_name(eufy_tmp):
+    eufy.SNAP_DIR.mkdir(parents=True, exist_ok=True)
+    live = eufy.SNAP_DIR / "T1.jpg"
+    live.write_bytes(b"frame")
+    name = eufy._archive_snapshot("T1", live)
+    assert name and name.startswith("T1-") and name.endswith(".jpg")
+    assert (eufy.SNAP_DIR / name).read_bytes() == b"frame"
+    assert eufy._archive_snapshot("T1", None) is None

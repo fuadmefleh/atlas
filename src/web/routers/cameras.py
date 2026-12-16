@@ -136,7 +136,7 @@ def add_person_from_event(name: str, event_id: int):
     path = eufy.SNAP_DIR / ev["snapshot"]
     if not path.exists():
         raise HTTPException(status_code=404, detail="snapshot file missing")
-    result = faces.add_photo(name, path.read_bytes())
+    result = faces.add_photo(name, path.read_bytes(), crop=True)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "could not add face"))
     return result

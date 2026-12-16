@@ -18,6 +18,7 @@ services:
     image: powerdns/dnsdist-19:1.9.9
     container_name: dnsdist
     network_mode: host
+    user: "0:0"            # bind privileged :53 (image otherwise drops to a non-root user)
     restart: unless-stopped
     volumes:
       - ./dnsdist.conf:/etc/dnsdist/dnsdist.conf:ro

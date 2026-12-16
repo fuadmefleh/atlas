@@ -186,3 +186,119 @@ def test_on_detection_flags_unknown_person(eufy_tmp, monkeypatch):
         assert caps and "Unknown person" in caps[0]
         assert eufy.recent_events()[0]["who"] == ""
     run(main())
+
+
+# ── Review fixes: event-loop offload, ffmpeg reaping, scene detail on direct labels
+
+def test_on_detection_offloads_ffmpeg(eufy_tmp, monkeypatch):
+    import threading
+
+    async def main():
+        client = eufy.EufyClient()
+        client.cameras = {"T1": {"name": "Doorbell"}}
+
+        async def fake_capture(sn, secs):
+            return b"raw"
+        monkeypatch.setattr(client, "_capture", fake_capture)
+
+        threads = []
+
+        def spy_frames(raw, count=3):
+            threads.append(threading.current_thread())
+            return [b"f1", b"f2", b"f3"]
+        monkeypatch.setattr(eufy, "_frames_from_h264", spy_frames)
+
+        async def fake_classify(j, name=""):
+            return ("PERSON", "scene")
+        monkeypatch.setattr(client, "classify_image", fake_classify)
+
+        from src.managers import faces
+
+        async def fake_id(j):
+            return (None, 1.0)
+        monkeypatch.setattr(faces, "identify", fake_id)
+
+        async def fake_notify(p, c):
+            pass
+        monkeypatch.setattr(eufy, "notify_photo", fake_notify)
+
+        await client._on_detection("T1", "Motion")
+        # ffmpeg decoding must run off the event-loop thread.
+        assert threads and all(t is not threading.main_thread() for t in threads)
+    run(main())
+
+
+def test_frame_source_reaps_ffmpeg(monkeypatch):
+    async def main():
+        client = eufy.EufyClient()
+        client.cameras = {"T1": {"name": "Doorbell"}}
+
+        async def fake_command(command, **kw):
+            return {"success": True, "result": {}}
+        monkeypatch.setattr(client, "command", fake_command)
+
+        state = {}
+
+        class FakeStdin:
+            def write(self, b):
+                pass
+
+            async def drain(self):
+                pass
+
+        class FakeStdout:
+            async def read(self, n):
+                return b""
+
+        class FakeProc:
+            def __init__(self):
+                self.stdin, self.stdout = FakeStdin(), FakeStdout()
+                self.waited = False
+
+            def kill(self):
+                pass
+
+            async def wait(self):
+                self.waited = True
+                return 0
+
+        async def fake_exec(*a, **k):
+            state["proc"] = FakeProc()
+            return state["proc"]
+        monkeypatch.setattr(eufy.asyncio, "create_subprocess_exec", fake_exec)
+
+        async for _ in client._frame_source("T1"):
+            pass
+        assert state["proc"].waited is True   # ffmpeg child reaped, not just killed
+    run(main())
+
+
+def test_direct_person_label_gets_scene_detail(eufy_tmp, monkeypatch):
+    async def main():
+        client = eufy.EufyClient()
+        client.cameras = {"T1": {"name": "Doorbell"}}
+
+        async def fake_capture(sn, secs):
+            return b"raw"
+        monkeypatch.setattr(client, "_capture", fake_capture)
+        monkeypatch.setattr(eufy, "_frames_from_h264", lambda raw, count=3: [b"f1"])
+
+        async def fake_classify(j, name=""):
+            return ("PERSON", "A person is at the door.")
+        monkeypatch.setattr(client, "classify_image", fake_classify)
+
+        from src.managers import faces
+
+        async def fake_id(j):
+            return ("Fuad", 0.3)
+        monkeypatch.setattr(faces, "identify", fake_id)
+
+        caps = []
+
+        async def fake_notify(p, c):
+            caps.append(c)
+        monkeypatch.setattr(eufy, "notify_photo", fake_notify)
+
+        await client._on_detection("T1", "Person")   # direct eufy label, no ambiguous frames
+        assert caps and "A person is at the door." in caps[0] and "Fuad" in caps[0]
+    run(main())

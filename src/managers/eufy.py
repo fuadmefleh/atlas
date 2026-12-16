@@ -22,6 +22,7 @@ import os
 import sqlite3
 import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
@@ -493,16 +494,24 @@ class EufyClient:
             clip = _write_clip(raw, CLIP_DIR / f"{sn}-{int(time.time())}.mp4")
             frame_results: List[tuple] = []
             if label in _AMBIGUOUS_LABELS:
-                for frame in _frames_from_h264(raw, CONFIRM_FRAMES + 1):
+                # ffmpeg decode is blocking → keep it off the event loop.
+                for frame in await asyncio.to_thread(_frames_from_h264, raw, CONFIRM_FRAMES + 1):
                     frame_results.append(await self.classify_image(frame, name))
             alert, kind, detail = _decide_alert(label, frame_results)
             who = ""
             caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
-            if alert and _is_person(kind):
-                from src.managers import faces
-                matched, _ = await faces.identify(_first_frame(raw, snap))
-                who = matched or ""
-                caption = _person_caption(matched, name, detail)
+            if alert:
+                frame = await asyncio.to_thread(_first_frame, raw, snap)
+                if not detail:
+                    # A directly-trusted eufy label skipped vision; still describe the scene.
+                    _, detail = await self.classify_image(frame, name)
+                if _is_person(kind):
+                    from src.managers import faces
+                    matched, _ = await faces.identify(frame)
+                    who = matched or ""
+                    caption = _person_caption(matched, name, detail)
+                else:
+                    caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
             record_event(sn, name, kind if alert else label,
                          snapshot=snap.name if snap else "", clip=clip.name if clip else "",
                          who=who)
@@ -637,10 +646,13 @@ class EufyClient:
                     yield jpeg
         finally:
             pump_task.cancel()
+            await asyncio.gather(pump_task, return_exceptions=True)
             try:
                 proc.kill()
             except ProcessLookupError:
                 pass
+            with suppress(Exception):
+                await proc.wait()      # reap the child so restarts don't pile up zombies
             sinks = self._sinks.get(sn)
             if sinks and q in sinks:
                 sinks.remove(q)

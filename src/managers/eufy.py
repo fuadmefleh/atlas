@@ -144,6 +144,28 @@ def _decide_alert(eufy_label: str, frame_results: List[tuple]) -> tuple:
     return (False, eufy_label, "")
 
 
+def _is_person(kind: str) -> bool:
+    return "PERSON" in kind.upper()
+
+
+def _first_frame(raw: bytes, snap) -> bytes:
+    """A single JPEG frame for face lookup: the written snapshot if present,
+    else the first frame decoded from the clip."""
+    if snap is not None and snap.exists():
+        try:
+            return snap.read_bytes()
+        except OSError:
+            pass
+    frames = _frames_from_h264(raw, 1)
+    return frames[0] if frames else b""
+
+
+def _person_caption(name: Optional[str], cam: str, detail: str) -> str:
+    who = f"👤 {name}" if name else "⚠️ Unknown person"
+    base = f"{who} — {cam}"
+    return f"{base}: {detail}" if detail else base
+
+
 def _frames_from_h264(raw: bytes, count: int = 3) -> List[bytes]:
     """Sample up to ``count`` JPEG frames from a captured H.264 clip buffer."""
     if not raw:
@@ -474,10 +496,17 @@ class EufyClient:
                 for frame in _frames_from_h264(raw, CONFIRM_FRAMES + 1):
                     frame_results.append(await self.classify_image(frame, name))
             alert, kind, detail = _decide_alert(label, frame_results)
+            who = ""
+            caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+            if alert and _is_person(kind):
+                from src.managers import faces
+                matched, _ = await faces.identify(_first_frame(raw, snap))
+                who = matched or ""
+                caption = _person_caption(matched, name, detail)
             record_event(sn, name, kind if alert else label,
-                         snapshot=snap.name if snap else "", clip=clip.name if clip else "")
+                         snapshot=snap.name if snap else "", clip=clip.name if clip else "",
+                         who=who)
             if alert:
-                caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
                 await notify_photo(snap, caption)
         except Exception:  # noqa: BLE001
             logger.exception("eufy: handling %s on %s failed", label, name)
@@ -661,8 +690,15 @@ class EufyClient:
         except Exception:  # noqa: BLE001 — a missing clip must not drop the alert
             logger.debug("eufy: watch clip for %s failed", sn)
         kind = label.capitalize()
-        record_event(sn, name, kind, snapshot=snap.name if snap else "", clip=clip_name)
-        caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+        who = ""
+        if _is_person(kind):
+            from src.managers import faces
+            matched, _ = await faces.identify(jpeg)
+            who = matched or ""
+            caption = _person_caption(matched, name, detail)
+        else:
+            caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+        record_event(sn, name, kind, snapshot=snap.name if snap else "", clip=clip_name, who=who)
         await notify_photo(snap, caption)
 
     async def classify_image(self, jpeg: bytes, name: str = "") -> tuple[str, str]:

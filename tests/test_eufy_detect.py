@@ -138,3 +138,51 @@ def test_decide_alert_ambiguous_motion_needs_vision():
 
 def test_decide_alert_pet_never_alerts():
     assert eufy._decide_alert("Pet", [("PERSON", "p"), ("PERSON", "p")])[0] is False
+
+
+# ── Task 6: face recognition in the person alert path ─────────────────────────
+
+def _person_detection_harness(client, monkeypatch, identify_result):
+    client.cameras = {"T1": {"name": "Doorbell"}}
+
+    async def fake_capture(sn, secs):
+        return b"rawh264"
+    monkeypatch.setattr(client, "_capture", fake_capture)
+    monkeypatch.setattr(eufy, "_frames_from_h264", lambda raw, count=3: [b"f1", b"f2", b"f3"])
+
+    async def fake_classify(jpeg, name=""):
+        return ("PERSON", "At the door.")
+    monkeypatch.setattr(client, "classify_image", fake_classify)
+
+    from src.managers import faces
+
+    async def fake_identify(jpeg):
+        return identify_result
+    monkeypatch.setattr(faces, "identify", fake_identify)
+
+    caps = []
+
+    async def fake_notify(path, caption):
+        caps.append(caption)
+    monkeypatch.setattr(eufy, "notify_photo", fake_notify)
+    return caps
+
+
+def test_on_detection_names_known_person(eufy_tmp, monkeypatch):
+    async def main():
+        client = eufy.EufyClient()
+        caps = _person_detection_harness(client, monkeypatch, ("Fuad", 0.3))
+        await client._on_detection("T1", "Motion")
+        assert caps and "Fuad" in caps[0]
+        assert eufy.recent_events()[0]["who"] == "Fuad"
+    run(main())
+
+
+def test_on_detection_flags_unknown_person(eufy_tmp, monkeypatch):
+    async def main():
+        client = eufy.EufyClient()
+        caps = _person_detection_harness(client, monkeypatch, (None, 0.9))
+        await client._on_detection("T1", "Motion")
+        assert caps and "Unknown person" in caps[0]
+        assert eufy.recent_events()[0]["who"] == ""
+    run(main())

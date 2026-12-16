@@ -45,7 +45,7 @@ ENV/
 *.log
 
 # Personal / sensitive data
-data/
+/data
 credentials.json
 web_credentials.json
 *_token*.json

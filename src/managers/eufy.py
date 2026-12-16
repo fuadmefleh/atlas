@@ -119,6 +119,45 @@ def _watch_override() -> Optional[List[str]]:
     return [s.strip() for s in raw.split(",") if s.strip()] or None
 
 
+# How eufy's own (human) detection labels map onto our alert policy.
+_DIRECT_ALERT_LABELS = {"Person", "Unknown person", "Vehicle", "Package", "Doorbell ring"}
+_AMBIGUOUS_LABELS = {"Motion", "Sound"}      # trust only if vision confirms
+
+
+def _decide_alert(eufy_label: str, frame_results: List[tuple]) -> tuple:
+    """Decide whether a battery-cam detection should alert.
+
+    Returns ``(alert, kind, detail)``. A label eufy already classified as a
+    wanted class (or a ring) alerts directly; an ambiguous "Motion"/"Sound"
+    alerts only if at least ``CONFIRM_FRAMES`` sampled frames classify as a
+    wanted class; anything else (Pet, Crying, …) never alerts.
+    """
+    if eufy_label in _DIRECT_ALERT_LABELS:
+        return (True, eufy_label, "")
+    if eufy_label in _AMBIGUOUS_LABELS:
+        hits = [(lbl, det) for (lbl, det) in frame_results if lbl in ALERT_CLASSES]
+        if len(hits) >= CONFIRM_FRAMES:
+            from collections import Counter
+            modal = Counter(lbl for lbl, _ in hits).most_common(1)[0][0]
+            detail = next((det for lbl, det in hits if lbl == modal), "")
+            return (True, modal.capitalize(), detail)
+    return (False, eufy_label, "")
+
+
+def _frames_from_h264(raw: bytes, count: int = 3) -> List[bytes]:
+    """Sample up to ``count`` JPEG frames from a captured H.264 clip buffer."""
+    if not raw:
+        return []
+    try:
+        p = subprocess.run(
+            ["ffmpeg", "-y", "-f", "h264", "-i", "pipe:0", "-vf", "fps=1",
+             "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+            input=raw, capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return []
+    return iter_jpegs(bytearray(p.stdout))[:count]
+
+
 def watch_targets(cameras: Dict[str, Any], override: Optional[List[str]]) -> List[str]:
     """Which cameras Atlas watches continuously: the override if given, else the
     wired ones (battery is None)."""
@@ -203,16 +242,20 @@ def _connect() -> sqlite3.Connection:
             clip TEXT NOT NULL DEFAULT ''
         )"""
     )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(events)")}
+    if "who" not in cols:
+        conn.execute("ALTER TABLE events ADD COLUMN who TEXT NOT NULL DEFAULT ''")
     return conn
 
 
 def record_event(serial: str, camera: str, kind: str, snapshot: str = "", clip: str = "",
-                 ts: Optional[float] = None) -> int:
+                 ts: Optional[float] = None, who: str = "") -> int:
     conn = _connect()
     try:
         cur = conn.execute(
-            "INSERT INTO events (ts, serial, camera, kind, snapshot, clip) VALUES (?, ?, ?, ?, ?, ?)",
-            (ts or time.time(), serial, camera, kind, snapshot, clip))
+            "INSERT INTO events (ts, serial, camera, kind, snapshot, clip, who) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ts or time.time(), serial, camera, kind, snapshot, clip, who))
         conn.commit()
         return cur.lastrowid
     finally:
@@ -426,8 +469,16 @@ class EufyClient:
             raw = await self._capture(sn, CLIP_SECONDS)
             snap = _write_frame(raw, SNAP_DIR / f"{sn}.jpg")
             clip = _write_clip(raw, CLIP_DIR / f"{sn}-{int(time.time())}.mp4")
-            record_event(sn, name, label, snapshot=snap.name if snap else "", clip=clip.name if clip else "")
-            await notify_photo(snap, f"📷 {label} — {name}")
+            frame_results: List[tuple] = []
+            if label in _AMBIGUOUS_LABELS:
+                for frame in _frames_from_h264(raw, CONFIRM_FRAMES + 1):
+                    frame_results.append(await self.classify_image(frame, name))
+            alert, kind, detail = _decide_alert(label, frame_results)
+            record_event(sn, name, kind if alert else label,
+                         snapshot=snap.name if snap else "", clip=clip.name if clip else "")
+            if alert:
+                caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+                await notify_photo(snap, caption)
         except Exception:  # noqa: BLE001
             logger.exception("eufy: handling %s on %s failed", label, name)
             record_event(sn, name, label)

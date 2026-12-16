@@ -117,3 +117,24 @@ def test_watch_loop_confirms_before_alert(eufy_tmp, monkeypatch):
         assert len(captions) == 1
         assert "person" in captions[0].lower() and "A person at the door." in captions[0]
     run(main())
+
+
+# ── Task 4: battery-cam smart filter + who column ─────────────────────────────
+
+def test_who_column_roundtrip(eufy_tmp):
+    eufy.record_event("S", "Side", "Person", who="Fuad", ts=1)
+    assert eufy.recent_events()[0]["who"] == "Fuad"
+
+
+def test_decide_alert_trusts_eufy_person():
+    assert eufy._decide_alert("Person", [])[0] is True
+
+
+def test_decide_alert_ambiguous_motion_needs_vision():
+    assert eufy._decide_alert("Motion", [("NONE", "")])[0] is False
+    ok, kind, detail = eufy._decide_alert("Motion", [("PERSON", "p"), ("PERSON", "p")])
+    assert ok is True and kind == "Person"
+
+
+def test_decide_alert_pet_never_alerts():
+    assert eufy._decide_alert("Pet", [("PERSON", "p"), ("PERSON", "p")])[0] is False

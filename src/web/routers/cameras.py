@@ -1,15 +1,20 @@
 """Cameras page API: eufy snapshots, live view, clips, events, and chat describe."""
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from src.managers import eufy
-from src.web.auth import require_api_key_flexible
+from src.managers import eufy, faces
+from src.web.auth import require_api_key, require_api_key_flexible
 
 router = APIRouter(prefix="/api/chatty/cameras", tags=["cameras"], dependencies=[Depends(require_api_key_flexible)])
 
 _SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_PERSON = re.compile(r"^[A-Za-z0-9 _-]+$")       # folder names may hold spaces
+
+
+def _safe_file(filename: str) -> bool:
+    return bool(_SAFE.match(filename)) and ".." not in filename
 
 
 def _client() -> eufy.EufyClient:
@@ -96,6 +101,59 @@ async def describe(sn: str):
         return {"description": await _client().describe(sn)}
     except eufy.EufyError as e:
         raise HTTPException(status_code=503, detail=str(e))
+
+
+# ── face enrollment (People) ──────────────────────────────────────────────────
+
+@router.get("/people")
+def people():
+    return {"people": faces.list_people(), "available": faces.available()}
+
+
+@router.get("/media/face/{person}/{filename}")
+def face_file(person: str, filename: str):
+    if not _SAFE_PERSON.match(person) or not _safe_file(filename):
+        raise HTTPException(status_code=400, detail="bad name")
+    path = faces.FACES_DIR / person / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="not found")
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@router.post("/people/{name}", dependencies=[Depends(require_api_key)])
+async def add_person_photo(name: str, file: UploadFile = File(...)):
+    result = faces.add_photo(name, await file.read())
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "could not add face"))
+    return result
+
+
+@router.post("/people/{name}/from-event/{event_id}", dependencies=[Depends(require_api_key)])
+def add_person_from_event(name: str, event_id: int):
+    ev = next((e for e in eufy.recent_events(500) if e["id"] == event_id), None)
+    if not ev or not ev.get("snapshot"):
+        raise HTTPException(status_code=404, detail="no snapshot for that event")
+    path = eufy.SNAP_DIR / ev["snapshot"]
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="snapshot file missing")
+    result = faces.add_photo(name, path.read_bytes())
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "could not add face"))
+    return result
+
+
+@router.delete("/people/{name}", dependencies=[Depends(require_api_key)])
+def delete_person(name: str):
+    faces.delete_person(name)
+    return {"ok": True}
+
+
+@router.delete("/people/{name}/face/{filename}", dependencies=[Depends(require_api_key)])
+def delete_person_face(name: str, filename: str):
+    if not _safe_file(filename):
+        raise HTTPException(status_code=400, detail="bad name")
+    faces.delete_photo(name, filename)
+    return {"ok": True}
 
 
 @router.get("/media/snapshot/{filename}")

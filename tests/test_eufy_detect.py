@@ -70,3 +70,50 @@ def test_confirm_tracker_needs_two_then_cooldown():
     assert t.offer("PERSON", 100.0) is False      # first sighting
     assert t.offer("PERSON", 101.0) is True       # confirmed
     assert t.offer("PERSON", 102.0) is False      # within cooldown
+
+
+# ── Task 3: continuous watch loop ─────────────────────────────────────────────
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def eufy_tmp(tmp_path, monkeypatch):
+    monkeypatch.setattr(eufy, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(eufy, "SNAP_DIR", tmp_path / "snapshots")
+    monkeypatch.setattr(eufy, "CLIP_DIR", tmp_path / "clips")
+
+
+def test_watch_loop_confirms_before_alert(eufy_tmp, monkeypatch):
+    async def main():
+        client = eufy.EufyClient()
+        client.cameras = {"T1": {"name": "Doorbell", "battery": None}}
+        frames = [FIXTURE_BLACK, FIXTURE_WHITE, FIXTURE_BLACK, FIXTURE_WHITE]
+
+        async def fake_source(sn):
+            for f in frames:
+                yield f
+        monkeypatch.setattr(client, "_frame_source", fake_source)
+
+        async def fake_classify(jpeg, name=""):
+            return ("PERSON", "A person at the door.")
+        monkeypatch.setattr(client, "classify_image", fake_classify)
+
+        async def fake_clip(sn, *a, **k):
+            return None
+        monkeypatch.setattr(client, "record_clip", fake_clip)
+
+        captions = []
+
+        async def fake_notify(path, caption):
+            captions.append(caption)
+        monkeypatch.setattr(eufy, "notify_photo", fake_notify)
+
+        ticks = iter([2, 4, 6, 8, 10, 12])
+        monkeypatch.setattr(eufy, "_now", lambda: next(ticks))
+
+        await client._watch_once("T1")
+        # 4 frames, classified PERSON each; confirmed on the 2nd, cooldown mutes the rest.
+        assert len(captions) == 1
+        assert "person" in captions[0].lower() and "A person at the door." in captions[0]
+    run(main())

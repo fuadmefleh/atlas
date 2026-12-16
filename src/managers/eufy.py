@@ -23,7 +23,7 @@ import sqlite3
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 import httpx
 import numpy as np
@@ -52,10 +52,10 @@ MOTION_DEBOUNCE = 45      # ignore repeat motion on one camera within this windo
 WATCH_FPS = 2                    # frames/sec decoded from the live stream
 WATCH_SCALE = 320                # decode width (px) for the diff/vision frames
 WATCH_DIFF_THRESHOLD = 8.0       # mean grayscale change (0-255) that counts as motion
-WATCH_VISION_MIN_INTERVAL = 8    # min seconds between vision calls per camera
+WATCH_VISION_MIN_INTERVAL = 2    # min seconds between vision calls per camera
 WATCH_ALERT_COOLDOWN = 60        # min seconds between alerts of one class per camera
 WATCH_STALL_SECONDS = 30         # no frame for this long → restart the pipeline
-CONFIRM_WINDOW = 3.0             # a class must repeat within this window to confirm
+CONFIRM_WINDOW = 6.0             # a class must repeat within this window to confirm
 CONFIRM_FRAMES = 2               # how many sightings confirm a detection
 ALERT_CLASSES = {c.strip().upper() for c in
                  os.getenv("EUFY_ALERT_CLASSES", "person,vehicle,package").split(",")
@@ -107,6 +107,16 @@ def parse_classification(content: str) -> tuple[str, str]:
         if kw in low:
             return (label, text)
     return ("NONE", text)
+
+
+def _now() -> float:
+    """Wall clock, wrapped so tests can control time in the watch loop."""
+    return time.time()
+
+
+def _watch_override() -> Optional[List[str]]:
+    raw = os.getenv("EUFY_WATCH_SERIALS", "").strip()
+    return [s.strip() for s in raw.split(",") if s.strip()] or None
 
 
 def watch_targets(cameras: Dict[str, Any], override: Optional[List[str]]) -> List[str]:
@@ -306,6 +316,7 @@ class EufyClient:
                     await ws.recv()  # version banner
                     reader = asyncio.create_task(self._read_loop(ws))
                     watchdog = asyncio.create_task(self._live_watchdog())
+                    watchers: List[asyncio.Task] = []
                     try:
                         await self.command("set_api_schema", schemaVersion=SCHEMA_VERSION)
                         state = (await self.command("start_listening", timeout=40))["result"]["state"]
@@ -313,10 +324,18 @@ class EufyClient:
                         self.connected = True
                         self.last_error = ""
                         logger.info("eufy: connected, %d cameras", len(self.cameras))
+                        if os.getenv("ATLAS_EUFY_WATCH", "on") != "off":
+                            targets = watch_targets(self.cameras, _watch_override())
+                            watchers = [asyncio.create_task(self._watch_loop(sn)) for sn in targets]
+                            if targets:
+                                logger.info("eufy: watching %d wired camera(s): %s",
+                                            len(targets), ", ".join(targets))
                         await reader
                     finally:
                         reader.cancel()
                         watchdog.cancel()
+                        for w in watchers:
+                            w.cancel()
             except Exception as e:  # noqa: BLE001 — reconnect on anything
                 self.connected = False
                 self.last_error = str(e) or e.__class__.__name__
@@ -491,6 +510,109 @@ class EufyClient:
     async def end_live(self, sn: str) -> None:
         self._live_until.pop(sn, None)
         await self._maybe_stop(sn)
+
+    # -- continuous watch (wired cameras) --------------------------------------
+
+    async def _frame_source(self, sn: str) -> AsyncIterator[bytes]:
+        """Keep the camera's P2P stream open and yield decoded JPEG frames.
+
+        Runs ffmpeg as a persistent decoder fed by a sink queue; raises if the
+        stream stalls for ``WATCH_STALL_SECONDS`` so the caller can restart it.
+        """
+        q: asyncio.Queue = asyncio.Queue()
+        self._sinks.setdefault(sn, []).append(q)
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-fflags", "nobuffer", "-f", "h264", "-i", "pipe:0",
+            "-vf", f"fps={WATCH_FPS},scale={WATCH_SCALE}:-1",
+            "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+
+        async def pump() -> None:
+            try:
+                while True:
+                    chunk = await q.get()
+                    proc.stdin.write(chunk)
+                    await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError, RuntimeError):
+                pass
+
+        pump_task = asyncio.create_task(pump())
+        try:
+            try:
+                await self.command("device.start_livestream", serialNumber=sn)
+            except EufyError as e:
+                if "already" not in str(e).lower():
+                    raise
+            buf = bytearray()
+            while True:
+                try:
+                    data = await asyncio.wait_for(proc.stdout.read(65536), WATCH_STALL_SECONDS)
+                except asyncio.TimeoutError:
+                    raise EufyError(f"{sn} watch stream stalled")
+                if not data:
+                    break
+                buf.extend(data)
+                for jpeg in iter_jpegs(buf):
+                    yield jpeg
+        finally:
+            pump_task.cancel()
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            sinks = self._sinks.get(sn)
+            if sinks and q in sinks:
+                sinks.remove(q)
+            await self._maybe_stop(sn)
+
+    async def _watch_once(self, sn: str) -> None:
+        """One pass over the frame source: diff-gate → classify → confirm → alert."""
+        prev = None
+        last_vision = -1e9
+        tracker = ConfirmTracker()
+        name = self.cameras.get(sn, {}).get("name", sn)
+        async for jpeg in self._frame_source(sn):
+            gray = _gray_small(jpeg)
+            now = _now()
+            if frame_diff(gray, prev) >= WATCH_DIFF_THRESHOLD and \
+                    now - last_vision >= WATCH_VISION_MIN_INTERVAL:
+                last_vision = now
+                label, detail = await self.classify_image(jpeg, name)
+                if label in ALERT_CLASSES and tracker.offer(label, now):
+                    await self._watch_alert(sn, jpeg, label, detail)
+            prev = gray
+
+    async def _watch_loop(self, sn: str) -> None:
+        """Supervise `_watch_once`, restarting the pipeline on any failure."""
+        while True:
+            try:
+                await self._watch_once(sn)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 — keep the watcher alive
+                logger.warning("eufy: watch loop for %s failed (%s); restarting", sn, e)
+            await self._maybe_stop(sn)
+            await asyncio.sleep(5)
+
+    async def _watch_alert(self, sn: str, jpeg: bytes, label: str, detail: str) -> None:
+        name = self.cameras.get(sn, {}).get("name", sn)
+        snap = SNAP_DIR / f"{sn}.jpg"
+        try:
+            snap.parent.mkdir(parents=True, exist_ok=True)
+            snap.write_bytes(jpeg)
+        except OSError:
+            snap = None
+        clip_name = ""
+        try:
+            clip = await self.record_clip(sn)
+            clip_name = clip.name if clip else ""
+        except Exception:  # noqa: BLE001 — a missing clip must not drop the alert
+            logger.debug("eufy: watch clip for %s failed", sn)
+        kind = label.capitalize()
+        record_event(sn, name, kind, snapshot=snap.name if snap else "", clip=clip_name)
+        caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+        await notify_photo(snap, caption)
 
     async def classify_image(self, jpeg: bytes, name: str = "") -> tuple[str, str]:
         """Classify a JPEG frame and describe the scene.

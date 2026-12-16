@@ -93,6 +93,34 @@ def test_get_storage_breakdown_depth_1_calculation():
     assert cache_entry["depth"] == 1
 
 
+def test_get_storage_breakdown_partial_output_on_permission_errors():
+    """du exits non-zero when it can't read some subdirs (e.g. root-owned),
+    but its printed sizes are still valid and must not be discarded."""
+    mock_result = MagicMock()
+    mock_result.returncode = 1   # du hit "Permission denied" on a subdir
+    mock_result.stdout = (
+        "2097152\t/mnt/data/chatty\n"
+        "4096\t/mnt/data/lost+found\n"
+        "2101248\t/mnt/data\n"
+    )
+    with patch("subprocess.run", return_value=mock_result):
+        result = health._get_storage_breakdown("/mnt/data", depth=1)
+
+    paths = {r["path"] for r in result}
+    assert paths == {"/mnt/data", "/mnt/data/chatty", "/mnt/data/lost+found"}
+    assert result[0]["path"] == "/mnt/data"   # mountpoint still first
+
+
+def test_get_storage_breakdown_depth_0_partial_output():
+    """depth=0 total is reported even when du exits non-zero."""
+    mock_result = MagicMock()
+    mock_result.returncode = 1
+    mock_result.stdout = "2101248\t/mnt/data\n"
+    with patch("subprocess.run", return_value=mock_result):
+        result = health._get_storage_breakdown("/mnt/data", depth=0)
+    assert len(result) == 1 and result[0]["size_bytes"] == 2101248
+
+
 def test_get_storage_breakdown_subprocess_timeout():
     """TimeoutExpired is caught and empty result returned."""
     import subprocess as submod

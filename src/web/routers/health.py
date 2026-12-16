@@ -174,13 +174,17 @@ def _get_storage_breakdown(mountpoint: str, depth: int = 1) -> list[dict]:
     try:
         # du -B1 gives byte-precision; --max-depth controls recursion
         # Using absolute glob paths avoids issues with du and relative paths
+        # du exits non-zero when it can't read some subdir (permission denied
+        # on root-owned paths under / and the mounts), but the sizes it DID
+        # print are still valid — so we parse stdout regardless of returncode
+        # rather than discarding everything.
         if depth == 0:
             # Just the mountpoint total
             result = subprocess.run(
-                ["du", "-B1", str(mpath)],
+                ["du", "-B1", "-x", str(mpath)],
                 capture_output=True, text=True, timeout=60,
             )
-            if result.returncode == 0 and result.stdout.strip():
+            if result.stdout.strip():
                 line = result.stdout.strip().splitlines()[-1]
                 parts = line.split("\t")
                 if len(parts) == 2:
@@ -191,22 +195,21 @@ def _get_storage_breakdown(mountpoint: str, depth: int = 1) -> list[dict]:
                     })
         else:
             result = subprocess.run(
-                ["du", "-B1", f"--max-depth={depth}", str(mpath)],
+                ["du", "-B1", "-x", f"--max-depth={depth}", str(mpath)],
                 capture_output=True, text=True, timeout=60,
             )
-            if result.returncode == 0:
-                for line in result.stdout.strip().splitlines():
-                    parts = line.split("\t")
-                    if len(parts) == 2:
-                        p = parts[1]
-                        # Calculate depth relative to mountpoint
-                        rel = Path(p).relative_to(mpath) if Path(p).is_relative_to(mpath) else Path(p)
-                        d = len(rel.parts)
-                        results.append({
-                            "path": p,
-                            "size_bytes": int(parts[0]),
-                            "depth": d,
-                        })
+            for line in result.stdout.strip().splitlines():
+                parts = line.split("\t")
+                if len(parts) == 2 and parts[0].isdigit():
+                    p = parts[1]
+                    # Calculate depth relative to mountpoint
+                    rel = Path(p).relative_to(mpath) if Path(p).is_relative_to(mpath) else Path(p)
+                    d = len(rel.parts)
+                    results.append({
+                        "path": p,
+                        "size_bytes": int(parts[0]),
+                        "depth": d,
+                    })
         # Sort by size descending, but put the root mountpoint first
         results.sort(key=lambda r: (0 if r["path"] == mountpoint else 1, -r["size_bytes"]))
     except (subprocess.TimeoutExpired, Exception) as e:

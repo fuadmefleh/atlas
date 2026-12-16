@@ -84,7 +84,7 @@ const CameraCard: React.FC<{ cam: Camera; onOpen: () => void }> = ({ cam, onOpen
 };
 
 /** Expanded live view: polls fresh frames while open, heartbeating to keep awake. */
-const LiveView: React.FC<{ cam: Camera; onClose: () => void; onEvent: () => void }> = ({ cam, onClose, onEvent }) => {
+const LiveView: React.FC<{ cam: Camera; onClose: () => void; onEvent: () => void; onPlayClip: (url: string) => void }> = ({ cam, onClose, onEvent, onPlayClip }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('Waking camera…');
@@ -128,9 +128,10 @@ const LiveView: React.FC<{ cam: Camera; onClose: () => void; onEvent: () => void
     setBusy(true);
     showToast('Recording a 20-second clip…', 'green');
     try {
-      await cameraRecordClip(cam.serial);
+      const { clip } = await cameraRecordClip(cam.serial);
       showToast('Clip saved', 'green');
       onEvent();
+      if (clip) onPlayClip(cameraClipUrl(clip));
     } catch {
       showToast('Recording failed', 'red');
     } finally {
@@ -256,10 +257,26 @@ const PeoplePanel: React.FC = () => {
   );
 };
 
+/** In-page video player for a saved clip — plays inline, never downloads. */
+const ClipView: React.FC<{ url: string; onClose: () => void }> = ({ url, onClose }) => (
+  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+    <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
+      <Card padding={0} className="overflow-hidden">
+        <div className="flex items-center gap-2 px-4 py-2.5">
+          <h2 className="text-base">Clip</h2>
+          <button className="ml-auto px-2.5 py-1 text-xs" onClick={onClose}>Close ✕</button>
+        </div>
+        <video src={url} controls autoPlay playsInline className="block max-h-[70vh] w-full bg-black" />
+      </Card>
+    </div>
+  </div>
+);
+
 const Cameras: React.FC = () => {
   const [data, setData] = useState<CamerasOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Camera | null>(null);
+  const [clip, setClip] = useState<string | null>(null);
   const { showToast } = useToast();
 
   const load = useCallback(() => {
@@ -345,9 +362,9 @@ const Cameras: React.FC = () => {
                     <button className="px-2 py-1 text-xs" onClick={() => enroll(e)}>+ Add to a person</button>
                   )}
                   {e.clip && (
-                    <a className="px-2.5 py-1 text-xs" href={cameraClipUrl(e.clip)} target="_blank" rel="noreferrer">
+                    <button className="px-2.5 py-1 text-xs" onClick={() => setClip(cameraClipUrl(e.clip))}>
                       ▶ Clip
-                    </a>
+                    </button>
                   )}
                 </div>
               </li>
@@ -361,7 +378,8 @@ const Cameras: React.FC = () => {
         it sleep. Motion and doorbell events wake it automatically and send a Telegram alert.
       </p>
 
-      {open && <LiveView cam={open} onClose={() => setOpen(null)} onEvent={load} />}
+      {open && <LiveView cam={open} onClose={() => setOpen(null)} onEvent={load} onPlayClip={setClip} />}
+      {clip && <ClipView url={clip} onClose={() => setClip(null)} />}
     </div>
   );
 };

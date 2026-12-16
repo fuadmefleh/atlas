@@ -796,7 +796,8 @@ def _write_clip(h264: bytes, out: Path) -> Optional[Path]:
         return None
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        p = subprocess.run(["ffmpeg", "-y", "-r", "15", "-f", "h264", "-i", "pipe:0", "-c:v", "copy", str(out)],
+        p = subprocess.run(["ffmpeg", "-y", "-r", "15", "-f", "h264", "-i", "pipe:0", "-c:v", "copy",
+                            "-movflags", "+faststart", str(out)],
                            input=h264, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired:
         return None

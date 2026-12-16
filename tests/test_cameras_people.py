@@ -75,3 +75,16 @@ def test_media_face_bad_filename_400(client):
 def test_people_requires_auth(client):
     c, _, _ = client
     assert c.get("/api/chatty/cameras/people").status_code in (401, 403)
+
+
+def test_clip_served_inline_not_as_download(client, monkeypatch, tmp_path):
+    c, auth, _ = client
+    from src.managers import eufy
+    monkeypatch.setattr(eufy, "CLIP_DIR", tmp_path / "clips")
+    eufy.CLIP_DIR.mkdir(parents=True)
+    (eufy.CLIP_DIR / "T1-123.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    r = c.get("/api/chatty/cameras/media/clip/T1-123.mp4", **auth)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("video/mp4")
+    # Must play in-page, not trigger a download.
+    assert "attachment" not in r.headers.get("content-disposition", "")

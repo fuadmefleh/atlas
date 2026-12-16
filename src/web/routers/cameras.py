@@ -173,4 +173,5 @@ def clip_file(filename: str):
     path = eufy.CLIP_DIR / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail="not found")
-    return FileResponse(path, media_type="video/mp4", filename=filename)
+    # inline (not attachment) so the clip plays in the page instead of downloading.
+    return FileResponse(path, media_type="video/mp4", content_disposition_type="inline")

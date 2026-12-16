@@ -11,10 +11,12 @@ import {
   cameraRecordClip,
   cameraSnapshotUrl,
   deletePerson,
+  deletePersonPhoto,
   enrollFromEvent,
   faceThumbUrl,
   fetchCameras,
   listPeople,
+  renamePerson,
   type Camera,
   type CameraEvent,
   type CamerasOverview,
@@ -182,9 +184,165 @@ const LiveView: React.FC<{ cam: Camera; onClose: () => void; onEvent: () => void
 };
 
 /** Enrolled people — reference photos Atlas matches person detections against. */
+/** Curate one person: their reference photos (grid + delete), add more, rename. */
+const PersonDetailModal: React.FC<{ person: Person; onClose: () => void; onChange: () => void }> = ({ person, onClose, onChange }) => {
+  const { showToast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const [newName, setNewName] = useState(person.name);
+  const addRef = useRef<HTMLInputElement>(null);
+
+  const addPhotos = async () => {
+    const files = addRef.current?.files;
+    if (!files || files.length === 0) return;
+    setBusy(true);
+    let ok = 0; let fail = 0;
+    for (const f of Array.from(files)) {
+      try { await addPersonPhoto(person.name, f); ok += 1; } catch { fail += 1; }
+    }
+    if (addRef.current) addRef.current.value = '';
+    setBusy(false);
+    showToast(`Added ${ok} photo${ok === 1 ? '' : 's'}${fail ? `, ${fail} rejected (need one clear face)` : ''}`,
+      fail && !ok ? 'red' : 'green');
+    onChange();
+  };
+
+  const removePhoto = async (fn: string) => {
+    if (!window.confirm('Remove this reference photo?')) return;
+    try { await deletePersonPhoto(person.name, fn); onChange(); } catch { showToast('Delete failed', 'red'); }
+  };
+
+  const doRename = async () => {
+    const nn = newName.trim();
+    if (!nn || nn === person.name) return;
+    setBusy(true);
+    try {
+      await renamePerson(person.name, nn);
+      showToast(`Renamed to ${nn}`, 'green');
+      onChange();
+      onClose();
+    } catch (e) {
+      const detail = axios.isAxiosError(e) ? (e.response?.data as { detail?: string })?.detail : undefined;
+      showToast(detail || 'Rename failed', 'red');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removePerson = async () => {
+    if (!window.confirm(`Remove ${person.name} and all their reference photos?`)) return;
+    try { await deletePerson(person.name); onChange(); onClose(); } catch { showToast('Delete failed', 'red'); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <div className="w-full max-w-2xl" onClick={(e) => e.stopPropagation()}>
+        <Card padding={0} className="overflow-hidden">
+          <div className="flex items-center gap-2 px-4 py-2.5">
+            <input className="w-56 px-2 py-1 text-sm" value={newName} disabled={busy}
+              onChange={(e) => setNewName(e.target.value)} aria-label="Person name" />
+            <button className="px-2.5 py-1 text-xs" onClick={doRename}
+              disabled={busy || !newName.trim() || newName.trim() === person.name}>Rename</button>
+            <button className="ml-auto px-2.5 py-1 text-xs" onClick={onClose}>Close ✕</button>
+          </div>
+          <div className="max-h-[60vh] overflow-y-auto px-4 pb-4">
+            {person.photos.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted">No reference photos yet.</p>
+            ) : (
+              <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                {person.photos.map((fn) => (
+                  <div key={fn} className="group relative aspect-square overflow-hidden rounded-lg bg-surface-dim">
+                    <img src={faceThumbUrl(person.name, fn)} alt="" className="h-full w-full object-cover" loading="lazy" />
+                    <button
+                      className="absolute right-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white opacity-0 transition group-hover:opacity-100"
+                      onClick={() => removePhoto(fn)} title="Remove this photo">✕</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <input ref={addRef} type="file" accept="image/*" multiple className="text-xs" disabled={busy} />
+              <button className="px-3 py-1.5 text-sm" onClick={addPhotos} disabled={busy}>Add photos</button>
+              <button className="ml-auto px-2.5 py-1 text-xs text-alert-red" onClick={removePerson} disabled={busy}>
+                Remove person
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-muted">More varied photos (angles, lighting) improve recognition. Faces stay on this machine.</p>
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+};
+
+/** Pick which person a detected face belongs to — existing person or a new name. */
+const EnrollModal: React.FC<{ event: CameraEvent; onClose: () => void; onDone: () => void }> = ({ event, onClose, onDone }) => {
+  const { showToast } = useToast();
+  const [people, setPeople] = useState<Person[]>([]);
+  const [newName, setNewName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { listPeople().then((d) => setPeople(d.people)).catch(() => setPeople([])); }, []);
+
+  const enroll = async (who: string) => {
+    const n = who.trim();
+    if (!n) return;
+    setBusy(true);
+    try {
+      await enrollFromEvent(n, event.id);
+      showToast(`Added this face to ${n}`, 'green');
+      onDone();
+      onClose();
+    } catch (e) {
+      const detail = axios.isAxiosError(e) ? (e.response?.data as { detail?: string })?.detail : undefined;
+      showToast(detail || 'Could not use that face', 'red');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+        <Card padding={0} className="overflow-hidden">
+          <div className="flex items-center gap-2 px-4 py-2.5">
+            <h2 className="text-base">Use this face as a reference</h2>
+            <button className="ml-auto px-2.5 py-1 text-xs" onClick={onClose}>Close ✕</button>
+          </div>
+          <div className="px-4 pb-4">
+            {event.snapshot && (
+              <img src={cameraEventSnapshotUrl(event.snapshot)} alt=""
+                className="mb-3 h-40 w-full rounded object-cover" />
+            )}
+            {people.length > 0 && (
+              <>
+                <p className="mb-1.5 text-xs text-muted">Add to an existing person:</p>
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {people.map((p) => (
+                    <button key={p.name} className="px-2.5 py-1 text-xs" disabled={busy}
+                      onClick={() => enroll(p.name)}>{p.name}</button>
+                  ))}
+                </div>
+              </>
+            )}
+            <p className="mb-1.5 text-xs text-muted">Or create a new person:</p>
+            <div className="flex items-center gap-2">
+              <input className="flex-1 px-2 py-1 text-sm" placeholder="New name" value={newName} disabled={busy}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') enroll(newName); }} />
+              <button className="px-3 py-1.5 text-sm" onClick={() => enroll(newName)} disabled={busy || !newName.trim()}>Add</button>
+            </div>
+            <p className="mt-2 text-xs text-muted">Atlas saves just the cropped face.</p>
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+};
+
 const PeoplePanel: React.FC = () => {
   const [people, setPeople] = useState<Person[] | null>(null);
   const [available, setAvailable] = useState(true);
+  const [selectedName, setSelectedName] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const { showToast } = useToast();
@@ -194,6 +352,8 @@ const PeoplePanel: React.FC = () => {
     listPeople().then((d) => { setPeople(d.people); setAvailable(d.available); }).catch(() => setPeople([]));
   }, []);
   useEffect(() => { load(); }, [load]);
+
+  const selected = people?.find((p) => p.name === selectedName) ?? null;
 
   const add = async () => {
     const who = name.trim();
@@ -214,11 +374,6 @@ const PeoplePanel: React.FC = () => {
     }
   };
 
-  const remove = async (who: string) => {
-    if (!window.confirm(`Remove ${who} and all their reference photos?`)) return;
-    try { await deletePerson(who); load(); } catch { showToast('Delete failed', 'red'); }
-  };
-
   return (
     <Card className="mb-6">
       <div className="mb-3 flex items-center gap-2">
@@ -228,17 +383,17 @@ const PeoplePanel: React.FC = () => {
       {people && people.length > 0 ? (
         <div className="mb-4 flex flex-wrap gap-3">
           {people.map((p) => (
-            <div key={p.name} className="w-24 text-center">
+            <button key={p.name} className="w-24 rounded-lg p-0 text-center hover:bg-surface-dim"
+              onClick={() => setSelectedName(p.name)} title={`Manage ${p.name}`}>
               <div className="aspect-square overflow-hidden rounded-lg bg-surface-dim">
                 {p.photos[0] && (
                   <img src={faceThumbUrl(p.name, p.photos[0])} alt={p.name}
                     className="h-full w-full object-cover" loading="lazy" />
                 )}
               </div>
-              <div className="mt-1 truncate text-xs text-ink" title={p.name}>{p.name}</div>
+              <div className="mt-1 truncate px-1 text-xs text-ink">{p.name}</div>
               <div className="text-[11px] text-muted">{p.count} photo{p.count === 1 ? '' : 's'}</div>
-              <button className="mt-0.5 text-[11px] text-alert-red" onClick={() => remove(p.name)}>remove</button>
-            </div>
+            </button>
           ))}
         </div>
       ) : (
@@ -247,12 +402,15 @@ const PeoplePanel: React.FC = () => {
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <input className="w-40 px-2 py-1 text-sm" placeholder="Name" value={name}
+        <input className="w-40 px-2 py-1 text-sm" placeholder="New person's name" value={name}
           onChange={(e) => setName(e.target.value)} disabled={busy || !available} />
         <input ref={fileRef} type="file" accept="image/*" className="text-xs" disabled={busy || !available} />
         <button className="px-3 py-1.5 text-sm" onClick={add} disabled={busy || !available}>Add person</button>
       </div>
-      <p className="mt-2 text-xs text-muted">Faces stay on this machine — they're never sent to any outside service.</p>
+      <p className="mt-2 text-xs text-muted">Tap a person to add, curate or rename their photos. Faces stay on this machine — never sent to any outside service.</p>
+      {selected && (
+        <PersonDetailModal person={selected} onClose={() => setSelectedName(null)} onChange={load} />
+      )}
     </Card>
   );
 };
@@ -277,23 +435,11 @@ const Cameras: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Camera | null>(null);
   const [clip, setClip] = useState<string | null>(null);
-  const { showToast } = useToast();
+  const [enrollEvent, setEnrollEvent] = useState<CameraEvent | null>(null);
 
   const load = useCallback(() => {
     fetchCameras().then((d) => { setData(d); setError(null); }).catch(() => setError("Couldn't load cameras."));
   }, []);
-
-  const enroll = useCallback(async (e: CameraEvent) => {
-    const who = window.prompt('Enroll this face as which person?');
-    if (!who || !who.trim()) return;
-    try {
-      await enrollFromEvent(who.trim(), e.id);
-      showToast(`Added this face to ${who.trim()}`, 'green');
-    } catch (err) {
-      const detail = axios.isAxiosError(err) ? (err.response?.data as { detail?: string })?.detail : undefined;
-      showToast(detail || 'Could not enroll that face', 'red');
-    }
-  }, [showToast]);
 
   useEffect(() => {
     load();
@@ -359,7 +505,7 @@ const Cameras: React.FC = () => {
                 </div>
                 <div className="ml-auto flex items-center gap-2">
                   {e.snapshot && (e.kind.toLowerCase().includes('person') || e.kind.includes('Unknown')) && (
-                    <button className="px-2 py-1 text-xs" onClick={() => enroll(e)}>+ Add to a person</button>
+                    <button className="px-2 py-1 text-xs" onClick={() => setEnrollEvent(e)}>+ Add to a person</button>
                   )}
                   {e.clip && (
                     <button className="px-2.5 py-1 text-xs" onClick={() => setClip(cameraClipUrl(e.clip))}>
@@ -380,6 +526,7 @@ const Cameras: React.FC = () => {
 
       {open && <LiveView cam={open} onClose={() => setOpen(null)} onEvent={load} onPlayClip={setClip} />}
       {clip && <ClipView url={clip} onClose={() => setClip(null)} />}
+      {enrollEvent && <EnrollModal event={enrollEvent} onClose={() => setEnrollEvent(null)} onDone={load} />}
     </div>
   );
 };

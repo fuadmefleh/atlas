@@ -1963,6 +1963,9 @@ export const addPersonPhoto = async (name: string, file: File) => {
 export const enrollFromEvent = async (name: string, eventId: number) =>
   (await chattyApi.post(
     `/api/chatty/cameras/people/${encodeURIComponent(name)}/from-event/${eventId}`)).data;
+export const renamePerson = async (name: string, newName: string) =>
+  (await chattyApi.post(
+    `/api/chatty/cameras/people/${encodeURIComponent(name)}/rename`, { new_name: newName })).data;
 export const deletePerson = async (name: string) =>
   (await chattyApi.delete(`/api/chatty/cameras/people/${encodeURIComponent(name)}`)).data;
 export const deletePersonPhoto = async (name: string, filename: string) =>

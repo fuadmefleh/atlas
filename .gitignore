@@ -68,3 +68,9 @@ docker/pi-bin/*
 !docker/pi-bin/.gitkeep
 docker/pi-config/*
 !docker/pi-config/.gitkeep
+
+# Personal data exports dropped in the repo root for importing (Rocket Money
+# CSVs, Walmart invoice pages, screenshots) — never commit these.
+/*-transactions.csv
+/Walmart_Orders_Invoices*.html
+/image.png

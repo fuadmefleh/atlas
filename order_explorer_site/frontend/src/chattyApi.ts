@@ -1831,3 +1831,111 @@ export async function logout(): Promise<void> {
   }
   clearStoredApiKey();
 }
+
+// ── Network (devices on the LAN + AdGuard DNS) ───────────────────────────────
+
+export interface NetworkDevice {
+  mac: string;
+  ip: string;
+  vendor: string;
+  label: string;
+  first_seen: number;
+  last_seen: number;
+  known: boolean;
+  online: boolean;
+  private_mac: boolean;
+  dns_queries: number | null;
+}
+
+export interface NetworkAlert {
+  id: number;
+  ts: number;
+  kind: 'new_device' | 'threat';
+  mac: string;
+  ip: string;
+  detail: string;
+}
+
+export interface NetworkOverview {
+  devices: NetworkDevice[];
+  alerts: NetworkAlert[];
+  last_sweep: number | null;
+  learning_until: number | null;
+  dns: { running: boolean; protection_enabled: boolean; queries: number; blocked: number } | null;
+  dns_error: string | null;
+  dns_server_ip: string;
+  devices_using_dns: number;
+}
+
+export interface DeviceDns {
+  lookups: number;
+  since: number | null;
+  top_domains: [string, number][];
+  blocked_domains: [string, number][];
+}
+
+export const fetchNetwork = async () => (await chattyApi.get<NetworkOverview>('/api/chatty/network/overview')).data;
+export const updateNetworkDevice = async (mac: string, body: { label?: string; known?: boolean }) =>
+  (await chattyApi.patch(`/api/chatty/network/devices/${mac}`, body)).data;
+export const forgetNetworkDevice = async (mac: string) =>
+  (await chattyApi.delete(`/api/chatty/network/devices/${mac}`)).data;
+export const fetchDeviceDns = async (mac: string) =>
+  (await chattyApi.get<DeviceDns>(`/api/chatty/network/devices/${mac}/dns`)).data;
+export const sweepNetwork = async () =>
+  (await chattyApi.post<{ devices: number; new: number; threats: number }>('/api/chatty/network/sweep')).data;
+
+// ── Cameras (eufy) ───────────────────────────────────────────────────────────
+
+export interface Camera {
+  serial: string;
+  name: string;
+  model: string;
+  station: string;
+  battery: number | null;
+  charging: number | null;
+  wifi_rssi: number | null;
+  enabled: boolean;
+  motion_detection: boolean | null;
+  live: boolean;
+  snapshot_ts: number | null;
+}
+
+export interface CameraEvent {
+  id: number;
+  ts: number;
+  serial: string;
+  camera: string;
+  kind: string;
+  snapshot: string;
+  clip: string;
+}
+
+export interface CamerasOverview {
+  connected: boolean;
+  error: string;
+  cameras: Camera[];
+  events: CameraEvent[];
+}
+
+export const fetchCameras = async () =>
+  (await chattyApi.get<CamerasOverview>('/api/chatty/cameras/overview')).data;
+// <img>/<video> can't send the auth header, so these pass the key as ?api_key=
+// (the camera routes accept header-or-query auth).
+const camKey = () => encodeURIComponent(getStoredApiKey());
+export const cameraSnapshotUrl = (serial: string, opts: { live?: boolean; cacheBust?: number } = {}) =>
+  `${chattyApi.defaults.baseURL}/api/chatty/cameras/${serial}/snapshot?api_key=${camKey()}` +
+  `${opts.live ? '&live=1' : ''}${opts.cacheBust ? `&t=${opts.cacheBust}` : ''}`;
+export const cameraEventSnapshotUrl = (filename: string) =>
+  `${chattyApi.defaults.baseURL}/api/chatty/cameras/media/snapshot/${filename}?api_key=${camKey()}`;
+export const cameraClipUrl = (filename: string) =>
+  `${chattyApi.defaults.baseURL}/api/chatty/cameras/media/clip/${filename}?api_key=${camKey()}`;
+export const cameraLiveStart = async (serial: string) =>
+  (await chattyApi.post(`/api/chatty/cameras/${serial}/live/start`)).data;
+export const cameraLiveHeartbeat = async (serial: string) =>
+  (await chattyApi.post(`/api/chatty/cameras/${serial}/live/heartbeat`)).data;
+export const cameraLiveStop = async (serial: string) =>
+  (await chattyApi.post(`/api/chatty/cameras/${serial}/live/stop`)).data;
+export const cameraRecordClip = async (serial: string) =>
+  (await chattyApi.post<{ clip: string }>(`/api/chatty/cameras/${serial}/clip`)).data;
+export const cameraDescribe = async (serial: string) =>
+  (await chattyApi.get<{ description: string }>(`/api/chatty/cameras/${serial}/describe`)).data;

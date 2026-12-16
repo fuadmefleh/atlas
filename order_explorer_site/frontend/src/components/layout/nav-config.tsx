@@ -148,6 +148,8 @@ export const NAV_GROUPS: NavGroup[] = [
           { to: '/settings', label: 'Settings' },
           { to: '/server-health', label: 'Server Health' },
           { to: '/security', label: 'Security' },
+          { to: '/network', label: 'Network' },
+          { to: '/cameras', label: 'Cameras' },
           { to: '/token-usage', label: 'Token Usage' },
           { to: '/code', label: 'Code' },
           { to: '/taste-audit', label: 'Taste Audit' },

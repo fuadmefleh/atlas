@@ -21,6 +21,14 @@ os.environ["ATLAS_ACCESS_LOG_DB"] = os.path.join(
 # create sessions against the real file.
 os.environ["ATLAS_AUTH_DB"] = os.path.join(tempfile.mkdtemp(prefix="atlas-auth-"), "auth.db")
 
+# Network monitor: never sweep the real LAN or touch data/network from tests.
+os.environ["ATLAS_NETWORK_DIR"] = tempfile.mkdtemp(prefix="atlas-network-")
+os.environ["ATLAS_NETWORK_MONITOR"] = "off"
+
+# eufy cameras: never connect to the real eufy service or touch data/eufy.
+os.environ["ATLAS_EUFY_DIR"] = tempfile.mkdtemp(prefix="atlas-eufy-")
+os.environ["ATLAS_EUFY"] = "off"
+
 import pytest  # noqa: E402
 
 

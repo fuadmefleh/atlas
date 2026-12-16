@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.core.skills_manager import SkillsManager
-from src.managers import blog_writer, linkedin_writer
+from src.managers import blog_writer, linkedin_writer, network_monitor, eufy
 from src.web import access_log, config, state
 from src.web.routers import (
     audio,
@@ -22,6 +22,7 @@ from src.web.routers import (
     insights,
     linkedin,
     linkedin_posts,
+    network,
     media,
     memory_wiki,
     notes,
@@ -32,6 +33,7 @@ from src.web.routers import (
     sessions,
     system,
     taste_audit,
+    cameras,
     transcriptions,
     two_factor_auth,
     trending,
@@ -58,7 +60,15 @@ async def lifespan(app: FastAPI):
     # LinkedIn idea queue top-up. Only generates *ideas* on an interval; drafting
     # a post is always a deliberate user action. Copy-paste only, no LinkedIn API.
     linkedin_ideas_task = asyncio.create_task(linkedin_writer.scheduler_loop())
+    # Home network watch: ARP sweep for new devices + AdGuard threat blocks,
+    # alerting on Telegram. See src/managers/network_monitor.py.
+    network_task = asyncio.create_task(network_monitor.scheduler_loop())
+    # eufy cameras: persistent connection to eufy-security-ws for events +
+    # waking battery cameras. See src/managers/eufy.py.
+    eufy_task = asyncio.create_task(eufy.scheduler_loop())
     yield
+    network_task.cancel()
+    eufy_task.cancel()
     blog_task.cancel()
     linkedin_ideas_task.cancel()
 
@@ -93,7 +103,8 @@ def create_app() -> FastAPI:
         health, notes, transcriptions, audio, media, chat_media, watchlist, insights,
         reminders, requests_router, video_production, trending, webcam, memory_wiki,
         code_browser, system, gmail, whatsapp, linkedin, sessions, chat_ws, taste_audit,
-        png_stamp, blog, global_watch, linkedin_posts, s2v, imagegen, worldmap, two_factor_auth,
+        png_stamp, blog, global_watch, linkedin_posts, s2v, imagegen, worldmap, two_factor_auth, network,
+        cameras,
     ):
         app.include_router(router_module.router)
 

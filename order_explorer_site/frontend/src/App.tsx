@@ -23,6 +23,8 @@ import Export from './pages/Export';
 import Import from './pages/Import';
 import Analytics from './pages/Analytics';
 import Security from './pages/Security';
+import Network from './pages/Network';
+import Cameras from './pages/Cameras';
 import ExerciseDashboard from './pages/ExerciseDashboard';
 import ExerciseList from './pages/ExerciseList';
 import ExerciseDetail from './pages/ExerciseDetail';
@@ -74,6 +76,8 @@ function RoutedApp() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/analytics" element={<Analytics />} />
           <Route path="/security" element={<Security />} />
+          <Route path="/network" element={<Network />} />
+          <Route path="/cameras" element={<Cameras />} />
           <Route path="/orders" element={<Orders />} />
           <Route path="/items" element={<Items />} />
           <Route path="/items/:name" element={<ItemDetail />} />

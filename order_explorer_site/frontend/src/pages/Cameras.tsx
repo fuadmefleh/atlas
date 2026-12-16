@@ -1,0 +1,265 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  cameraClipUrl,
+  cameraDescribe,
+  cameraEventSnapshotUrl,
+  cameraLiveHeartbeat,
+  cameraLiveStart,
+  cameraLiveStop,
+  cameraRecordClip,
+  cameraSnapshotUrl,
+  fetchCameras,
+  type Camera,
+  type CameraEvent,
+  type CamerasOverview,
+} from '../chattyApi';
+import PageHeader from '../components/ui/PageHeader';
+import Card from '../components/ui/Card';
+import Badge from '../components/ui/Badge';
+import Spinner from '../components/ui/Spinner';
+import { useToast } from '../hooks/useToast';
+
+const when = (s: number | null) => {
+  if (!s) return 'never';
+  const m = Math.round(Date.now() / 1000 - s) / 60;
+  if (m < 1) return 'just now';
+  if (m < 60) return `${Math.round(m)} min ago`;
+  const h = m / 60;
+  return h < 48 ? `${Math.round(h)} h ago` : `${Math.round(h / 24)} d ago`;
+};
+const clock = (s: number) =>
+  new Date(s * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const Battery: React.FC<{ c: Camera }> = ({ c }) => {
+  if (c.battery == null) return <span className="text-xs text-muted">wired</span>;
+  const low = c.battery <= 15;
+  return (
+    <span className={`text-xs ${low ? 'text-alert-red' : 'text-muted'}`}>
+      🔋 {c.battery}%{c.charging ? ' ⚡' : ''}
+    </span>
+  );
+};
+
+/** One camera tile. Shows the last saved frame; opens the live view on click. */
+const CameraCard: React.FC<{ cam: Camera; onOpen: () => void }> = ({ cam, onOpen }) => {
+  const hasSnap = cam.snapshot_ts != null;
+  return (
+    <Card padding={0} className="overflow-hidden">
+      <button className="group relative block w-full border-0 bg-surface-dim p-0" onClick={onOpen}
+        style={{ aspectRatio: '16 / 9' }}>
+        {hasSnap ? (
+          <img src={`${cameraEventSnapshotUrl(`${cam.serial}.jpg`)}&t=${Math.round(cam.snapshot_ts!)}`}
+            alt={cam.name} className="h-full w-full object-cover" loading="lazy" />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-sm text-muted">Tap to view</div>
+        )}
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-black/55 px-2 py-0.5 text-xs font-medium text-white">
+          {cam.name}
+        </span>
+        {cam.live && (
+          <span className="absolute right-2 top-2 flex items-center gap-1 rounded bg-alert-red px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+            ● live
+          </span>
+        )}
+        <span className="absolute inset-0 hidden items-center justify-center bg-black/30 text-sm font-medium text-white group-hover:flex">
+          ▶ Live view
+        </span>
+      </button>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+        <Battery c={cam} />
+        {cam.battery != null && cam.battery <= 15 && <Badge tone="danger">charge soon</Badge>}
+        {cam.motion_detection === false && <Badge tone="gold">motion off</Badge>}
+        {!cam.enabled && <Badge tone="danger">disabled</Badge>}
+        <span className="ml-auto text-xs text-muted">{when(cam.snapshot_ts)}</span>
+      </div>
+    </Card>
+  );
+};
+
+/** Expanded live view: polls fresh frames while open, heartbeating to keep awake. */
+const LiveView: React.FC<{ cam: Camera; onClose: () => void; onEvent: () => void }> = ({ cam, onClose, onEvent }) => {
+  const [src, setSrc] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState('Waking camera…');
+  const [desc, setDesc] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const { showToast } = useToast();
+  const alive = useRef(true);
+
+  const grab = useCallback(() => {
+    // Swap to a fresh frame; onload/onerror drives the next poll.
+    const next = cameraSnapshotUrl(cam.serial, { live: true, cacheBust: Date.now() });
+    const img = new Image();
+    img.onload = () => {
+      if (!alive.current) return;
+      setSrc(next);
+      setLoading(false);
+      setStatus('Live · refreshes every few seconds');
+      setTimeout(() => alive.current && grab(), 1200);
+    };
+    img.onerror = () => {
+      if (!alive.current) return;
+      setStatus('Camera is waking or unreachable — retrying…');
+      setTimeout(() => alive.current && grab(), 3000);
+    };
+    img.src = next;
+  }, [cam.serial]);
+
+  useEffect(() => {
+    alive.current = true;
+    cameraLiveStart(cam.serial).catch(() => {});
+    grab();
+    const hb = window.setInterval(() => cameraLiveHeartbeat(cam.serial).catch(() => {}), 10000);
+    return () => {
+      alive.current = false;
+      window.clearInterval(hb);
+      cameraLiveStop(cam.serial).catch(() => {});
+    };
+  }, [cam.serial, grab]);
+
+  const record = async () => {
+    setBusy(true);
+    showToast('Recording a 20-second clip…', 'green');
+    try {
+      await cameraRecordClip(cam.serial);
+      showToast('Clip saved', 'green');
+      onEvent();
+    } catch {
+      showToast('Recording failed', 'red');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const describe = async () => {
+    setBusy(true);
+    setDesc('Atlas is looking…');
+    try {
+      setDesc((await cameraDescribe(cam.serial)).description);
+    } catch {
+      setDesc("Couldn't analyze the view.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
+        <Card padding={0} className="overflow-hidden">
+          <div className="flex items-center gap-2 px-4 py-2.5">
+            <span className="h-2 w-2 rounded-full bg-alert-red" />
+            <h2 className="text-base">{cam.name}</h2>
+            <span className="text-xs text-muted">{status}</span>
+            <button className="ml-auto px-2.5 py-1 text-xs" onClick={onClose}>Close ✕</button>
+          </div>
+          <div className="relative bg-black" style={{ aspectRatio: '16 / 9' }}>
+            {src && <img src={src} alt={cam.name} className="h-full w-full object-contain" />}
+            {loading && (
+              <div className="absolute inset-0 flex items-center justify-center text-sm text-white/80">
+                <Spinner /> <span className="ml-2">{status}</span>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+            <button className="px-3 py-1.5 text-sm" onClick={record} disabled={busy}>⏺ Record clip</button>
+            <button className="px-3 py-1.5 text-sm" onClick={describe} disabled={busy}>✨ Ask Atlas what it sees</button>
+            <span className="ml-auto"><Battery c={cam} /></span>
+          </div>
+          {desc && <p className="border-t border-line px-4 py-3 text-sm text-ink-dim">{desc}</p>}
+        </Card>
+      </div>
+    </div>
+  );
+};
+
+const Cameras: React.FC = () => {
+  const [data, setData] = useState<CamerasOverview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<Camera | null>(null);
+
+  const load = useCallback(() => {
+    fetchCameras().then((d) => { setData(d); setError(null); }).catch(() => setError("Couldn't load cameras."));
+  }, []);
+
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, 30000);
+    return () => window.clearInterval(t);
+  }, [load]);
+
+  if (!data) {
+    return (
+      <div className="mx-auto max-w-6xl">
+        <PageHeader eyebrow="Home / Cameras" title="Cameras" />
+        {error ? <div className="text-sm text-alert-red">{error}</div> : <Spinner />}
+      </div>
+    );
+  }
+
+  const events: CameraEvent[] = data.events || [];
+
+  return (
+    <div className="mx-auto max-w-6xl">
+      <PageHeader eyebrow="Home / Cameras" title="Cameras" />
+
+      {!data.connected && (
+        <Card className="mb-5 border-alert-amber">
+          <p className="text-sm text-ink-dim">
+            Not connected to the eufy service{data.error ? ` (${data.error})` : ''}. Live view and alerts are paused;
+            it retries automatically.
+          </p>
+        </Card>
+      )}
+
+      <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {data.cameras.map((c) => <CameraCard key={c.serial} cam={c} onOpen={() => setOpen(c)} />)}
+      </div>
+
+      <h2 className="mb-2 text-base">Recent activity</h2>
+      {events.length === 0 ? (
+        <p className="text-sm text-muted">No events yet. Motion, people and doorbell rings will show up here.</p>
+      ) : (
+        <Card padding={0}>
+          <ul className="divide-y divide-line">
+            {events.map((e) => (
+              <li key={e.id} className="flex items-center gap-3 px-4 py-2.5">
+                {e.snapshot ? (
+                  <a href={cameraEventSnapshotUrl(e.snapshot)} target="_blank" rel="noreferrer">
+                    <img src={cameraEventSnapshotUrl(e.snapshot)} alt={e.kind}
+                      className="h-12 w-20 rounded object-cover" loading="lazy" />
+                  </a>
+                ) : (
+                  <div className="h-12 w-20 rounded bg-surface-dim" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm text-ink">
+                    <span className="font-medium">{e.camera}</span>{' '}
+                    <Badge tone={e.kind.toLowerCase().includes('person') || e.kind.includes('Unknown') ? 'danger' : 'gold'}>
+                      {e.kind}
+                    </Badge>
+                  </div>
+                  <div className="text-xs text-muted">{clock(e.ts)}</div>
+                </div>
+                {e.clip && (
+                  <a className="ml-auto px-2.5 py-1 text-xs" href={cameraClipUrl(e.clip)} target="_blank" rel="noreferrer">
+                    ▶ Clip
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      <p className="mt-4 text-xs text-muted">
+        These are battery cameras, so there's no always-on feed — Atlas wakes a camera to grab a frame or clip, then lets
+        it sleep. Motion and doorbell events wake it automatically and send a Telegram alert.
+      </p>
+
+      {open && <LiveView cam={open} onClose={() => setOpen(null)} onEvent={load} />}
+    </div>
+  );
+};
+
+export default Cameras;

@@ -1,0 +1,443 @@
+"""eufy cameras for Atlas.
+
+A local `eufy-security-ws` container (the `bropat/eufy-security-ws` image) holds
+the login to eufy's cloud + P2P. It lists the cameras, delivers
+motion/person/ring events, and streams live video over the websocket — which is
+how we capture frames and clips. That P2P path works for every camera (the
+battery eufyCams and the doorbells alike) and at full sensor resolution; the
+HomeBase's own RTSP server is flaky per-camera, so we don't rely on it.
+
+Battery cameras sleep, so there is no 24/7 feed: `start_livestream` wakes a
+camera, we grab what we need from the video it sends, then let it sleep. Motion
+events already arrive woken. "Live view" keeps a camera awake while a browser
+watches and polls fresh frames.
+
+State: data/eufy/eufy.db (events) + data/eufy/{snapshots,clips}/.
+"""
+import asyncio
+import base64
+import json
+import logging
+import os
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+import websockets
+
+from src.core import config as core_config
+
+logger = logging.getLogger(__name__)
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = Path(os.getenv("ATLAS_EUFY_DIR") or _REPO_ROOT / "data" / "eufy")
+SNAP_DIR = DATA_DIR / "snapshots"
+CLIP_DIR = DATA_DIR / "clips"
+
+WS_URL = os.getenv("EUFY_WS_URL", "ws://127.0.0.1:3012")
+SCHEMA_VERSION = 21
+
+LIVE_TIMEOUT = 25         # keep a camera awake this long past the last heartbeat
+SNAPSHOT_TTL = 8          # reuse a snapshot this fresh instead of re-waking
+WAKE_SECONDS = 40         # wait this long for a sleeping camera's first frames
+SNAPSHOT_WINDOW = 2.5     # seconds of video to collect for a still (needs a keyframe)
+CLIP_SECONDS = 20
+MOTION_DEBOUNCE = 45      # ignore repeat motion on one camera within this window
+
+# Detection events worth a snapshot + alert, mapped to a human label.
+DETECTION_EVENTS = {
+    "motion detected": "Motion",
+    "person detected": "Person",
+    "pet detected": "Pet",
+    "vehicle detected": "Vehicle",
+    "sound detected": "Sound",
+    "crying detected": "Crying",
+    "stranger person detected": "Unknown person",
+    "package delivered": "Package",
+    "package taken": "Package taken",
+    "rings": "Doorbell ring",
+}
+
+
+# ── storage ──────────────────────────────────────────────────────────────────
+
+def _connect() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DATA_DIR / "eufy.db", timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL NOT NULL,
+            serial TEXT NOT NULL,
+            camera TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            snapshot TEXT NOT NULL DEFAULT '',
+            clip TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    return conn
+
+
+def record_event(serial: str, camera: str, kind: str, snapshot: str = "", clip: str = "",
+                 ts: Optional[float] = None) -> int:
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            "INSERT INTO events (ts, serial, camera, kind, snapshot, clip) VALUES (?, ?, ?, ?, ?, ?)",
+            (ts or time.time(), serial, camera, kind, snapshot, clip))
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def recent_events(limit: int = 50, serial: Optional[str] = None) -> List[Dict[str, Any]]:
+    conn = _connect()
+    try:
+        if serial:
+            rows = conn.execute("SELECT * FROM events WHERE serial = ? ORDER BY ts DESC LIMIT ?",
+                                (serial, limit)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM events ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+# ── Telegram ─────────────────────────────────────────────────────────────────
+
+async def _telegram(method: str, data: Dict[str, Any], files: Optional[Dict[str, Any]] = None) -> None:
+    token = core_config.TELEGRAM_BOT_TOKEN
+    chat = os.getenv("WEB_USER_ID", "")
+    if not token or not chat:
+        logger.info("eufy alert (no Telegram): %s", data.get("caption") or data.get("text"))
+        return
+    data = {"chat_id": chat, **data}
+    async with httpx.AsyncClient(timeout=30) as c:
+        await c.post(f"https://api.telegram.org/bot{token}/{method}", data=data, files=files)
+
+
+async def notify_photo(path: Optional[Path], caption: str) -> None:
+    if path and path.exists():
+        with path.open("rb") as f:
+            await _telegram("sendPhoto", {"caption": caption[:1000]}, {"photo": (path.name, f, "image/jpeg")})
+    else:
+        await _telegram("sendMessage", {"text": caption[:4000]})
+
+
+# ── eufy-security-ws client ──────────────────────────────────────────────────
+
+class EufyError(RuntimeError):
+    pass
+
+
+class EufyClient:
+    """Persistent websocket connection to eufy-security-ws."""
+
+    def __init__(self) -> None:
+        self.ws = None
+        self.cameras: Dict[str, Dict[str, Any]] = {}
+        self._futures: Dict[str, asyncio.Future] = {}
+        self._mid = 0
+        self._send_lock = asyncio.Lock()
+        self._cam_locks: Dict[str, asyncio.Lock] = {}
+        self._sinks: Dict[str, List[asyncio.Queue]] = {}   # sn -> video-data queues
+        self._live_until: Dict[str, float] = {}
+        self._last_motion: Dict[str, float] = {}
+        self.connected = False
+        self.last_error = ""
+
+    # -- read side -------------------------------------------------------------
+
+    def list_cameras(self) -> List[Dict[str, Any]]:
+        now = time.time()
+        out = []
+        for sn, c in sorted(self.cameras.items(), key=lambda kv: kv[1].get("name", "")):
+            snap = SNAP_DIR / f"{sn}.jpg"
+            out.append({**c, "serial": sn,
+                        "live": self._live_until.get(sn, 0) > now,
+                        "snapshot_ts": snap.stat().st_mtime if snap.exists() else None})
+        return out
+
+    def _lock(self, sn: str) -> asyncio.Lock:
+        return self._cam_locks.setdefault(sn, asyncio.Lock())
+
+    # -- command plumbing ------------------------------------------------------
+
+    async def command(self, command: str, timeout: float = 20, **kw) -> Dict[str, Any]:
+        if self.ws is None:
+            raise EufyError("not connected to eufy-security-ws")
+        self._mid += 1
+        mid = f"a{self._mid}"
+        fut = asyncio.get_event_loop().create_future()
+        self._futures[mid] = fut
+        async with self._send_lock:
+            await self.ws.send(json.dumps({"messageId": mid, "command": command, **kw}))
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        finally:
+            self._futures.pop(mid, None)
+
+    # -- connection loop -------------------------------------------------------
+
+    async def run(self) -> None:
+        while True:
+            try:
+                async with websockets.connect(WS_URL, max_size=None, ping_interval=20) as ws:
+                    self.ws = ws
+                    await ws.recv()  # version banner
+                    reader = asyncio.create_task(self._read_loop(ws))
+                    watchdog = asyncio.create_task(self._live_watchdog())
+                    try:
+                        await self.command("set_api_schema", schemaVersion=SCHEMA_VERSION)
+                        state = (await self.command("start_listening", timeout=40))["result"]["state"]
+                        await self._build_registry(state)
+                        self.connected = True
+                        self.last_error = ""
+                        logger.info("eufy: connected, %d cameras", len(self.cameras))
+                        await reader
+                    finally:
+                        reader.cancel()
+                        watchdog.cancel()
+            except Exception as e:  # noqa: BLE001 — reconnect on anything
+                self.connected = False
+                self.last_error = str(e) or e.__class__.__name__
+                logger.warning("eufy ws down (%s); retrying in 10s", self.last_error)
+            finally:
+                self.ws = None
+                self._sinks.clear()
+                self._live_until.clear()
+            await asyncio.sleep(10)
+
+    async def _read_loop(self, ws) -> None:
+        async for raw in ws:
+            self._dispatch(json.loads(raw))
+
+    async def _live_watchdog(self) -> None:
+        """Stop any live hold that has expired, so an abandoned browser (one that
+        never sent 'stop') can't leave a battery camera streaming forever."""
+        while True:
+            await asyncio.sleep(10)
+            now = time.time()
+            for sn, until in list(self._live_until.items()):
+                if until <= now:
+                    self._live_until.pop(sn, None)
+                    if not self._sinks.get(sn):
+                        try:
+                            await self.command("device.stop_livestream", serialNumber=sn)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+    async def _build_registry(self, state: Dict[str, Any]) -> None:
+        props: Dict[str, Dict[str, Any]] = {}
+        for sn in state.get("devices", []):
+            try:
+                props[sn] = (await self.command("device.get_properties", serialNumber=sn))["result"]["properties"]
+            except Exception as e:  # noqa: BLE001
+                logger.warning("eufy: properties for %s failed: %s", sn, e)
+        self.cameras = {sn: {
+            "name": p.get("name") or sn,
+            "model": p.get("model", ""),
+            "station": p.get("stationSerialNumber", ""),
+            "battery": p.get("battery"),
+            "charging": p.get("chargingStatus"),
+            "wifi_rssi": p.get("wifiRssi"),
+            "enabled": p.get("enabled", True),
+            "motion_detection": p.get("motionDetection"),
+        } for sn, p in props.items()}
+
+    def _dispatch(self, msg: Dict[str, Any]) -> None:
+        if msg.get("type") == "result" and msg.get("messageId") in self._futures:
+            fut = self._futures.get(msg["messageId"])
+            if fut and not fut.done():
+                if msg.get("success"):
+                    fut.set_result(msg)
+                else:
+                    fut.set_exception(EufyError(msg.get("errorCode", "command failed")))
+            return
+        if msg.get("type") == "event":
+            self._on_event(msg.get("event", {}))
+
+    def _on_event(self, ev: Dict[str, Any]) -> None:
+        if ev.get("source") != "device":
+            return
+        sn = ev.get("serialNumber", "")
+        name = ev.get("event", "")
+        if name == "livestream video data":
+            sinks = self._sinks.get(sn)
+            if sinks:
+                chunk = bytes(ev.get("buffer", {}).get("data", []))
+                for q in sinks:
+                    q.put_nowait(chunk)
+            return
+        if name == "property changed" and sn in self.cameras:
+            key = {"battery": "battery", "chargingStatus": "charging", "enabled": "enabled",
+                   "motionDetection": "motion_detection", "wifiRssi": "wifi_rssi"}.get(ev.get("name", ""))
+            if key:
+                self.cameras[sn][key] = ev.get("value")
+            return
+        if name in DETECTION_EVENTS and ev.get("state") and sn in self.cameras:
+            now = time.time()
+            if now - self._last_motion.get(sn, 0) < MOTION_DEBOUNCE:
+                return
+            self._last_motion[sn] = now
+            asyncio.create_task(self._on_detection(sn, DETECTION_EVENTS[name]))
+
+    async def _on_detection(self, sn: str, label: str) -> None:
+        name = self.cameras.get(sn, {}).get("name", sn)
+        try:
+            raw = await self._capture(sn, CLIP_SECONDS)
+            snap = _write_frame(raw, SNAP_DIR / f"{sn}.jpg")
+            clip = _write_clip(raw, CLIP_DIR / f"{sn}-{int(time.time())}.mp4")
+            record_event(sn, name, label, snapshot=snap.name if snap else "", clip=clip.name if clip else "")
+            await notify_photo(snap, f"📷 {label} — {name}")
+        except Exception:  # noqa: BLE001
+            logger.exception("eufy: handling %s on %s failed", label, name)
+            record_event(sn, name, label)
+            await _telegram("sendMessage", {"text": f"📷 {label} — {name} (capture failed)"})
+
+    # -- capture ---------------------------------------------------------------
+
+    async def _capture(self, sn: str, record_seconds: float) -> bytes:
+        """Wake the camera (if needed) and return `record_seconds` of H.264."""
+        if sn not in self.cameras:
+            raise EufyError("unknown camera")
+        q: asyncio.Queue = asyncio.Queue()
+        self._sinks.setdefault(sn, []).append(q)
+        try:
+            try:
+                await self.command("device.start_livestream", serialNumber=sn)
+            except EufyError as e:
+                if "already" not in str(e).lower():
+                    raise
+            buf = bytearray()
+            wake_deadline = time.time() + WAKE_SECONDS
+            # Wait for the first frame data (the camera waking up).
+            while not buf:
+                remaining = wake_deadline - time.time()
+                if remaining <= 0:
+                    raise EufyError(f"{self.cameras[sn]['name']} did not wake in time")
+                try:
+                    buf += await asyncio.wait_for(q.get(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    raise EufyError(f"{self.cameras[sn]['name']} did not wake in time")
+            # Then collect for the requested window.
+            stop = time.time() + record_seconds
+            while time.time() < stop:
+                try:
+                    buf += await asyncio.wait_for(q.get(), timeout=stop - time.time())
+                except asyncio.TimeoutError:
+                    break
+            return bytes(buf)
+        finally:
+            self._sinks[sn].remove(q)
+            await self._maybe_stop(sn)
+
+    async def _maybe_stop(self, sn: str) -> None:
+        if not self._sinks.get(sn) and self._live_until.get(sn, 0) <= time.time():
+            try:
+                await self.command("device.stop_livestream", serialNumber=sn)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def snapshot(self, sn: str, max_age: float = SNAPSHOT_TTL) -> Optional[Path]:
+        if sn not in self.cameras:
+            raise EufyError("unknown camera")
+        out = SNAP_DIR / f"{sn}.jpg"
+        if out.exists() and time.time() - out.stat().st_mtime < max_age:
+            return out
+        async with self._lock(sn):
+            if out.exists() and time.time() - out.stat().st_mtime < max_age:
+                return out
+            raw = await self._capture(sn, SNAPSHOT_WINDOW)
+            return _write_frame(raw, out)
+
+    async def record_clip(self, sn: str, seconds: int = CLIP_SECONDS) -> Optional[Path]:
+        async with self._lock(sn):
+            raw = await self._capture(sn, seconds)
+            _write_frame(raw, SNAP_DIR / f"{sn}.jpg")
+            return _write_clip(raw, CLIP_DIR / f"{sn}-{int(time.time())}.mp4")
+
+    async def go_live(self, sn: str) -> None:
+        """Keep a camera awake for a watching browser; heartbeat to extend."""
+        if sn not in self.cameras:
+            raise EufyError("unknown camera")
+        self._live_until[sn] = time.time() + LIVE_TIMEOUT
+        try:
+            await self.command("device.start_livestream", serialNumber=sn)
+        except EufyError as e:
+            if "already" not in str(e).lower():
+                self._live_until.pop(sn, None)
+                raise
+
+    async def end_live(self, sn: str) -> None:
+        self._live_until.pop(sn, None)
+        await self._maybe_stop(sn)
+
+    async def describe(self, sn: str) -> str:
+        """Grab a fresh frame and ask the local vision model what it sees."""
+        snap = await self.snapshot(sn, max_age=SNAPSHOT_TTL)
+        if not snap:
+            raise EufyError("couldn't get a snapshot")
+        b64 = base64.b64encode(snap.read_bytes()).decode()
+        name = self.cameras[sn].get("name", sn)
+        async with httpx.AsyncClient(timeout=90) as c:
+            r = await c.post(
+                f"{core_config.LOCAL_LLM_BASE_URL.rstrip('/')}/chat/completions",
+                json={"model": core_config.LOCAL_LLM_MODEL, "max_tokens": 300,
+                      # Qwen defaults to "thinking", which spends the whole budget
+                      # reasoning and returns null content; turn it off.
+                      "chat_template_kwargs": {"enable_thinking": False},
+                      "messages": [{"role": "user", "content": [
+                          {"type": "text", "text": f"This is the live view from my '{name}' security camera. "
+                           "Describe what you see in 1-3 sentences: people, vehicles, animals, or anything notable."},
+                          {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                      ]}]})
+            r.raise_for_status()
+            content = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            if not content:
+                raise EufyError("the vision model returned nothing")
+            return content
+
+
+# ffmpeg helpers (blocking is fine; the buffers are already in memory) ----------
+
+def _write_frame(h264: bytes, out: Path) -> Optional[Path]:
+    if not h264:
+        return None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        p = subprocess.run(["ffmpeg", "-y", "-f", "h264", "-i", "pipe:0", "-frames:v", "1", "-q:v", "3", str(out)],
+                           input=h264, capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
+    return out if p.returncode == 0 and out.exists() and out.stat().st_size > 0 else None
+
+
+def _write_clip(h264: bytes, out: Path) -> Optional[Path]:
+    if not h264:
+        return None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        p = subprocess.run(["ffmpeg", "-y", "-r", "15", "-f", "h264", "-i", "pipe:0", "-c:v", "copy", str(out)],
+                           input=h264, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return None
+    return out if p.returncode == 0 and out.exists() and out.stat().st_size > 0 else None
+
+
+# Module-level singleton, created by the web app's lifespan.
+client: Optional[EufyClient] = None
+
+
+async def scheduler_loop() -> None:
+    global client
+    if os.getenv("ATLAS_EUFY", "on") == "off" or not os.getenv("EUFY_ACCOUNT_EMAIL"):
+        logger.info("eufy integration disabled")
+        return
+    client = EufyClient()
+    await client.run()

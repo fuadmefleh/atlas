@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.core.skills_manager import SkillsManager
-from src.managers import blog_writer, linkedin_writer, network_monitor, eufy
+from src.managers import blog_writer, linkedin_writer, network_monitor, eufy, dns_watchdog
 from src.web import access_log, config, state
 from src.web.routers import (
     audio,
@@ -66,9 +66,14 @@ async def lifespan(app: FastAPI):
     # eufy cameras: persistent connection to eufy-security-ws for events +
     # waking battery cameras. See src/managers/eufy.py.
     eufy_task = asyncio.create_task(eufy.scheduler_loop())
+    # DNS watchdog: restarts AdGuard when it stops answering DNS (dnsdist keeps
+    # the house online on unfiltered fallback meanwhile). Off until the cutover
+    # moves AdGuard off :53. See src/managers/dns_watchdog.py.
+    dns_watchdog_task = asyncio.create_task(dns_watchdog.scheduler_loop())
     yield
     network_task.cancel()
     eufy_task.cancel()
+    dns_watchdog_task.cancel()
     blog_task.cancel()
     linkedin_ideas_task.cancel()
 

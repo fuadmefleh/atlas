@@ -1,0 +1,34 @@
+# Whole-house DNS resilience stack.
+#
+# dnsdist owns :53 and fails over to an unfiltered upstream whenever AdGuard
+# stops answering; AdGuard sits behind it on its loopback DNS port (5353) doing
+# the filtering. Both use host networking: dnsdist binds the LAN IP on :53, and
+# AdGuard needs to see real client IPs for its per-client rules and query log.
+#
+# AdGuard's DNS listener must already be moved to 127.0.0.1:5353 in
+# AdGuardHome.yaml (its web UI port is unchanged) before bringing this up.
+#
+# Usage (from this dns/ directory):
+#   docker compose up -d
+# The old hand-run `adguardhome` container must be stopped/removed first so this
+# one can take over the name and the bind mounts.
+
+services:
+  dnsdist:
+    image: powerdns/dnsdist-19:1.9.9
+    container_name: dnsdist
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./dnsdist.conf:/etc/dnsdist/dnsdist.conf:ro
+    command: ["--supervised", "--disable-syslog", "-C", "/etc/dnsdist/dnsdist.conf"]
+
+  adguardhome:
+    image: adguard/adguardhome:latest
+    container_name: adguardhome
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ../data/adguard/work:/opt/adguardhome/work
+      - ../data/adguard/conf:/opt/adguardhome/conf
+    command: ["--no-check-update", "-c", "/opt/adguardhome/conf/AdGuardHome.yaml", "-w", "/opt/adguardhome/work"]

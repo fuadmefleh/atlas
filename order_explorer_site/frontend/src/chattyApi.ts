@@ -1908,6 +1908,18 @@ export interface CameraEvent {
   kind: string;
   snapshot: string;
   clip: string;
+  who?: string;
+}
+
+export interface Person {
+  name: string;
+  photos: string[];
+  count: number;
+}
+
+export interface PeopleResponse {
+  people: Person[];
+  available: boolean;
 }
 
 export interface CamerasOverview {
@@ -1939,3 +1951,23 @@ export const cameraRecordClip = async (serial: string) =>
   (await chattyApi.post<{ clip: string }>(`/api/chatty/cameras/${serial}/clip`)).data;
 export const cameraDescribe = async (serial: string) =>
   (await chattyApi.get<{ description: string }>(`/api/chatty/cameras/${serial}/describe`)).data;
+
+// Face enrollment (People). Recognition runs locally; faces never leave the box.
+export const listPeople = async () =>
+  (await chattyApi.get<PeopleResponse>('/api/chatty/cameras/people')).data;
+export const addPersonPhoto = async (name: string, file: File) => {
+  const form = new FormData();
+  form.append('file', file);
+  return (await chattyApi.post(`/api/chatty/cameras/people/${encodeURIComponent(name)}`, form)).data;
+};
+export const enrollFromEvent = async (name: string, eventId: number) =>
+  (await chattyApi.post(
+    `/api/chatty/cameras/people/${encodeURIComponent(name)}/from-event/${eventId}`)).data;
+export const deletePerson = async (name: string) =>
+  (await chattyApi.delete(`/api/chatty/cameras/people/${encodeURIComponent(name)}`)).data;
+export const deletePersonPhoto = async (name: string, filename: string) =>
+  (await chattyApi.delete(
+    `/api/chatty/cameras/people/${encodeURIComponent(name)}/face/${encodeURIComponent(filename)}`)).data;
+export const faceThumbUrl = (name: string, filename: string) =>
+  `${chattyApi.defaults.baseURL}/api/chatty/cameras/media/face/` +
+  `${encodeURIComponent(name)}/${encodeURIComponent(filename)}?api_key=${camKey()}`;

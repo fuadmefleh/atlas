@@ -22,10 +22,12 @@ import os
 import sqlite3
 import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 import httpx
+import numpy as np
 import websockets
 
 from src.core import config as core_config
@@ -47,6 +49,19 @@ SNAPSHOT_WINDOW = 2.5     # seconds of video to collect for a still (needs a key
 CLIP_SECONDS = 20
 MOTION_DEBOUNCE = 45      # ignore repeat motion on one camera within this window
 
+# Atlas-side continuous watch (wired cameras only).
+WATCH_FPS = 2                    # frames/sec decoded from the live stream
+WATCH_SCALE = 320                # decode width (px) for the diff/vision frames
+WATCH_DIFF_THRESHOLD = 8.0       # mean grayscale change (0-255) that counts as motion
+WATCH_VISION_MIN_INTERVAL = 2    # min seconds between vision calls per camera
+WATCH_ALERT_COOLDOWN = 60        # min seconds between alerts of one class per camera
+WATCH_STALL_SECONDS = 30         # no frame for this long → restart the pipeline
+CONFIRM_WINDOW = 6.0             # a class must repeat within this window to confirm
+CONFIRM_FRAMES = 2               # how many sightings confirm a detection
+ALERT_CLASSES = {c.strip().upper() for c in
+                 os.getenv("EUFY_ALERT_CLASSES", "person,vehicle,package").split(",")
+                 if c.strip()}
+
 # Detection events worth a snapshot + alert, mapped to a human label.
 DETECTION_EVENTS = {
     "motion detected": "Motion",
@@ -60,6 +75,177 @@ DETECTION_EVENTS = {
     "package taken": "Package taken",
     "rings": "Doorbell ring",
 }
+
+
+# Vision-model classes we act on, plus how to spot them in loose text.
+_CLASS_KEYWORDS = [("PERSON", "person"), ("VEHICLE", "vehicle"),
+                   ("PACKAGE", "package")]
+
+
+def parse_classification(content: str) -> tuple[str, str]:
+    """Turn a vision-model reply into ``(label, detail)``.
+
+    Prefers a JSON object ``{"label": ..., "detail": ...}``; falls back to a
+    keyword scan of the text. Unknown / empty → ``("NONE", <stripped text>)``.
+    """
+    text = (content or "").strip()
+    if not text:
+        return ("NONE", "")
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(text[start:end + 1])
+            label = str(obj.get("label", "")).strip().upper()
+            detail = str(obj.get("detail", "")).strip()
+            if label not in {"PERSON", "VEHICLE", "PACKAGE", "NONE"}:
+                label = "NONE"
+            return (label, detail or text)
+        except (ValueError, AttributeError):
+            pass
+    low = text.lower()
+    for label, kw in _CLASS_KEYWORDS:
+        if kw in low:
+            return (label, text)
+    return ("NONE", text)
+
+
+def _now() -> float:
+    """Wall clock, wrapped so tests can control time in the watch loop."""
+    return time.time()
+
+
+def _watch_override() -> Optional[List[str]]:
+    raw = os.getenv("EUFY_WATCH_SERIALS", "").strip()
+    return [s.strip() for s in raw.split(",") if s.strip()] or None
+
+
+# How eufy's own (human) detection labels map onto our alert policy.
+_DIRECT_ALERT_LABELS = {"Person", "Unknown person", "Vehicle", "Package", "Doorbell ring"}
+_AMBIGUOUS_LABELS = {"Motion", "Sound"}      # trust only if vision confirms
+
+
+def _decide_alert(eufy_label: str, frame_results: List[tuple]) -> tuple:
+    """Decide whether a battery-cam detection should alert.
+
+    Returns ``(alert, kind, detail)``. A label eufy already classified as a
+    wanted class (or a ring) alerts directly; an ambiguous "Motion"/"Sound"
+    alerts only if at least ``CONFIRM_FRAMES`` sampled frames classify as a
+    wanted class; anything else (Pet, Crying, …) never alerts.
+    """
+    if eufy_label in _DIRECT_ALERT_LABELS:
+        return (True, eufy_label, "")
+    if eufy_label in _AMBIGUOUS_LABELS:
+        hits = [(lbl, det) for (lbl, det) in frame_results if lbl in ALERT_CLASSES]
+        if len(hits) >= CONFIRM_FRAMES:
+            from collections import Counter
+            modal = Counter(lbl for lbl, _ in hits).most_common(1)[0][0]
+            detail = next((det for lbl, det in hits if lbl == modal), "")
+            return (True, modal.capitalize(), detail)
+    return (False, eufy_label, "")
+
+
+def _is_person(kind: str) -> bool:
+    return "PERSON" in kind.upper()
+
+
+def _first_frame(raw: bytes, snap) -> bytes:
+    """A single JPEG frame for face lookup: the written snapshot if present,
+    else the first frame decoded from the clip."""
+    if snap is not None and snap.exists():
+        try:
+            return snap.read_bytes()
+        except OSError:
+            pass
+    frames = _frames_from_h264(raw, 1)
+    return frames[0] if frames else b""
+
+
+def _person_caption(name: Optional[str], cam: str, detail: str) -> str:
+    who = f"👤 {name}" if name else "⚠️ Unknown person"
+    base = f"{who} — {cam}"
+    return f"{base}: {detail}" if detail else base
+
+
+def _frames_from_h264(raw: bytes, count: int = 3) -> List[bytes]:
+    """Sample up to ``count`` JPEG frames from a captured H.264 clip buffer."""
+    if not raw:
+        return []
+    try:
+        p = subprocess.run(
+            ["ffmpeg", "-y", "-f", "h264", "-i", "pipe:0", "-vf", "fps=1",
+             "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+            input=raw, capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return []
+    return iter_jpegs(bytearray(p.stdout))[:count]
+
+
+def watch_targets(cameras: Dict[str, Any], override: Optional[List[str]]) -> List[str]:
+    """Which cameras Atlas watches continuously: the override if given, else the
+    wired ones (battery is None)."""
+    if override:
+        return list(override)
+    return [sn for sn, c in cameras.items() if c.get("battery") is None]
+
+
+def _gray_small(jpeg: bytes, size: int = 64) -> np.ndarray:
+    """Decode a JPEG to a small grayscale float array for cheap diffing."""
+    from io import BytesIO
+
+    from PIL import Image
+    img = Image.open(BytesIO(jpeg)).convert("L").resize((size, size))
+    return np.asarray(img, dtype=float)
+
+
+def frame_diff(a: np.ndarray, b: Optional[np.ndarray]) -> float:
+    """Mean absolute grayscale difference (0-255). No previous frame → large,
+    so the first frame of a stream always passes the gate."""
+    if b is None:
+        return 255.0
+    return float(np.mean(np.abs(a - b)))
+
+
+def iter_jpegs(buf: bytearray) -> List[bytes]:
+    """Pop every complete JPEG (SOI 0xFFD8 … EOI 0xFFD9) out of ``buf`` in place,
+    leaving any partial trailing frame in the buffer."""
+    out: List[bytes] = []
+    while True:
+        start = buf.find(b"\xff\xd8")
+        if start < 0:
+            break
+        end = buf.find(b"\xff\xd9", start + 2)
+        if end < 0:
+            del buf[:start]      # drop leading junk, keep the partial frame
+            break
+        out.append(bytes(buf[start:end + 2]))
+        del buf[:end + 2]
+    return out
+
+
+class ConfirmTracker:
+    """Requires a class to be seen ``needed`` times within ``window`` seconds
+    before it alerts, then suppresses repeats for ``cooldown`` seconds."""
+
+    def __init__(self, window: float = CONFIRM_WINDOW, needed: int = CONFIRM_FRAMES,
+                 cooldown: float = WATCH_ALERT_COOLDOWN) -> None:
+        self.window = window
+        self.needed = needed
+        self.cooldown = cooldown
+        self._seen: Dict[str, List[float]] = {}
+        self._last_alert: Dict[str, float] = {}
+
+    def offer(self, label: str, now: float) -> bool:
+        if now - self._last_alert.get(label, -1e9) < self.cooldown:
+            return False
+        seen = [t for t in self._seen.get(label, []) if now - t < self.window]
+        seen.append(now)
+        self._seen[label] = seen
+        if len(seen) >= self.needed:
+            self._last_alert[label] = now
+            self._seen[label] = []
+            return True
+        return False
 
 
 # ── storage ──────────────────────────────────────────────────────────────────
@@ -79,16 +265,20 @@ def _connect() -> sqlite3.Connection:
             clip TEXT NOT NULL DEFAULT ''
         )"""
     )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(events)")}
+    if "who" not in cols:
+        conn.execute("ALTER TABLE events ADD COLUMN who TEXT NOT NULL DEFAULT ''")
     return conn
 
 
 def record_event(serial: str, camera: str, kind: str, snapshot: str = "", clip: str = "",
-                 ts: Optional[float] = None) -> int:
+                 ts: Optional[float] = None, who: str = "") -> int:
     conn = _connect()
     try:
         cur = conn.execute(
-            "INSERT INTO events (ts, serial, camera, kind, snapshot, clip) VALUES (?, ?, ?, ?, ?, ?)",
-            (ts or time.time(), serial, camera, kind, snapshot, clip))
+            "INSERT INTO events (ts, serial, camera, kind, snapshot, clip, who) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ts or time.time(), serial, camera, kind, snapshot, clip, who))
         conn.commit()
         return cur.lastrowid
     finally:
@@ -192,6 +382,7 @@ class EufyClient:
                     await ws.recv()  # version banner
                     reader = asyncio.create_task(self._read_loop(ws))
                     watchdog = asyncio.create_task(self._live_watchdog())
+                    watchers: List[asyncio.Task] = []
                     try:
                         await self.command("set_api_schema", schemaVersion=SCHEMA_VERSION)
                         state = (await self.command("start_listening", timeout=40))["result"]["state"]
@@ -199,10 +390,18 @@ class EufyClient:
                         self.connected = True
                         self.last_error = ""
                         logger.info("eufy: connected, %d cameras", len(self.cameras))
+                        if os.getenv("ATLAS_EUFY_WATCH", "on") != "off":
+                            targets = watch_targets(self.cameras, _watch_override())
+                            watchers = [asyncio.create_task(self._watch_loop(sn)) for sn in targets]
+                            if targets:
+                                logger.info("eufy: watching %d wired camera(s): %s",
+                                            len(targets), ", ".join(targets))
                         await reader
                     finally:
                         reader.cancel()
                         watchdog.cancel()
+                        for w in watchers:
+                            w.cancel()
             except Exception as e:  # noqa: BLE001 — reconnect on anything
                 self.connected = False
                 self.last_error = str(e) or e.__class__.__name__
@@ -293,8 +492,31 @@ class EufyClient:
             raw = await self._capture(sn, CLIP_SECONDS)
             snap = _write_frame(raw, SNAP_DIR / f"{sn}.jpg")
             clip = _write_clip(raw, CLIP_DIR / f"{sn}-{int(time.time())}.mp4")
-            record_event(sn, name, label, snapshot=snap.name if snap else "", clip=clip.name if clip else "")
-            await notify_photo(snap, f"📷 {label} — {name}")
+            frame_results: List[tuple] = []
+            if label in _AMBIGUOUS_LABELS:
+                # ffmpeg decode is blocking → keep it off the event loop.
+                for frame in await asyncio.to_thread(_frames_from_h264, raw, CONFIRM_FRAMES + 1):
+                    frame_results.append(await self.classify_image(frame, name))
+            alert, kind, detail = _decide_alert(label, frame_results)
+            who = ""
+            caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+            if alert:
+                frame = await asyncio.to_thread(_first_frame, raw, snap)
+                if not detail:
+                    # A directly-trusted eufy label skipped vision; still describe the scene.
+                    _, detail = await self.classify_image(frame, name)
+                if _is_person(kind):
+                    from src.managers import faces
+                    matched, _ = await faces.identify(frame)
+                    who = matched or ""
+                    caption = _person_caption(matched, name, detail)
+                else:
+                    caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+            record_event(sn, name, kind if alert else label,
+                         snapshot=snap.name if snap else "", clip=clip.name if clip else "",
+                         who=who)
+            if alert:
+                await notify_photo(snap, caption)
         except Exception:  # noqa: BLE001
             logger.exception("eufy: handling %s on %s failed", label, name)
             record_event(sn, name, label)
@@ -377,6 +599,157 @@ class EufyClient:
     async def end_live(self, sn: str) -> None:
         self._live_until.pop(sn, None)
         await self._maybe_stop(sn)
+
+    # -- continuous watch (wired cameras) --------------------------------------
+
+    async def _frame_source(self, sn: str) -> AsyncIterator[bytes]:
+        """Keep the camera's P2P stream open and yield decoded JPEG frames.
+
+        Runs ffmpeg as a persistent decoder fed by a sink queue; raises if the
+        stream stalls for ``WATCH_STALL_SECONDS`` so the caller can restart it.
+        """
+        q: asyncio.Queue = asyncio.Queue()
+        self._sinks.setdefault(sn, []).append(q)
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-fflags", "nobuffer", "-f", "h264", "-i", "pipe:0",
+            "-vf", f"fps={WATCH_FPS},scale={WATCH_SCALE}:-1",
+            "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+
+        async def pump() -> None:
+            try:
+                while True:
+                    chunk = await q.get()
+                    proc.stdin.write(chunk)
+                    await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError, RuntimeError):
+                pass
+
+        pump_task = asyncio.create_task(pump())
+        try:
+            try:
+                await self.command("device.start_livestream", serialNumber=sn)
+            except EufyError as e:
+                if "already" not in str(e).lower():
+                    raise
+            buf = bytearray()
+            while True:
+                try:
+                    data = await asyncio.wait_for(proc.stdout.read(65536), WATCH_STALL_SECONDS)
+                except asyncio.TimeoutError:
+                    raise EufyError(f"{sn} watch stream stalled")
+                if not data:
+                    break
+                buf.extend(data)
+                for jpeg in iter_jpegs(buf):
+                    yield jpeg
+        finally:
+            pump_task.cancel()
+            await asyncio.gather(pump_task, return_exceptions=True)
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            with suppress(Exception):
+                await proc.wait()      # reap the child so restarts don't pile up zombies
+            sinks = self._sinks.get(sn)
+            if sinks and q in sinks:
+                sinks.remove(q)
+            await self._maybe_stop(sn)
+
+    async def _watch_once(self, sn: str) -> None:
+        """One pass over the frame source: diff-gate → classify → confirm → alert."""
+        prev = None
+        last_vision = -1e9
+        tracker = ConfirmTracker()
+        name = self.cameras.get(sn, {}).get("name", sn)
+        async for jpeg in self._frame_source(sn):
+            gray = _gray_small(jpeg)
+            now = _now()
+            if frame_diff(gray, prev) >= WATCH_DIFF_THRESHOLD and \
+                    now - last_vision >= WATCH_VISION_MIN_INTERVAL:
+                last_vision = now
+                label, detail = await self.classify_image(jpeg, name)
+                if label in ALERT_CLASSES and tracker.offer(label, now):
+                    await self._watch_alert(sn, jpeg, label, detail)
+            prev = gray
+
+    async def _watch_loop(self, sn: str) -> None:
+        """Supervise `_watch_once`, restarting the pipeline on any failure."""
+        while True:
+            try:
+                await self._watch_once(sn)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 — keep the watcher alive
+                logger.warning("eufy: watch loop for %s failed (%s); restarting", sn, e)
+            await self._maybe_stop(sn)
+            await asyncio.sleep(5)
+
+    async def _watch_alert(self, sn: str, jpeg: bytes, label: str, detail: str) -> None:
+        name = self.cameras.get(sn, {}).get("name", sn)
+        snap = SNAP_DIR / f"{sn}.jpg"
+        try:
+            snap.parent.mkdir(parents=True, exist_ok=True)
+            snap.write_bytes(jpeg)
+        except OSError:
+            snap = None
+        clip_name = ""
+        try:
+            clip = await self.record_clip(sn)
+            clip_name = clip.name if clip else ""
+        except Exception:  # noqa: BLE001 — a missing clip must not drop the alert
+            logger.debug("eufy: watch clip for %s failed", sn)
+        kind = label.capitalize()
+        who = ""
+        if _is_person(kind):
+            from src.managers import faces
+            matched, _ = await faces.identify(jpeg)
+            who = matched or ""
+            caption = _person_caption(matched, name, detail)
+        else:
+            caption = f"📷 {kind} — {name}: {detail}" if detail else f"📷 {kind} — {name}"
+        record_event(sn, name, kind, snapshot=snap.name if snap else "", clip=clip_name, who=who)
+        await notify_photo(snap, caption)
+
+    async def classify_image(self, jpeg: bytes, name: str = "") -> tuple[str, str]:
+        """Classify a JPEG frame and describe the scene.
+
+        Returns ``(label, detail)`` with label ∈ PERSON/VEHICLE/PACKAGE/NONE and
+        detail a one-sentence description for the alert. Fails soft to
+        ``("NONE", "")`` on any error or empty reply — never raises into the
+        detection pipeline.
+        """
+        if not jpeg:
+            return ("NONE", "")
+        b64 = base64.b64encode(jpeg).decode()
+        where = f" from my '{name}' security camera" if name else ""
+        prompt = (
+            f"This is a frame{where}. Decide whether it clearly shows a PERSON, "
+            "a VEHICLE, or a PACKAGE/delivery. Reply with ONLY a JSON object: "
+            '{"label": one of PERSON|VEHICLE|PACKAGE|NONE, '
+            '"detail": "<one sentence describing what is happening>"}. '
+            "Use NONE if none is clearly present (shadows, lighting, weather, animals).")
+        try:
+            async with httpx.AsyncClient(timeout=90) as c:
+                r = await c.post(
+                    f"{core_config.LOCAL_LLM_BASE_URL.rstrip('/')}/chat/completions",
+                    json={"model": core_config.LOCAL_LLM_MODEL, "max_tokens": 300,
+                          "chat_template_kwargs": {"enable_thinking": False},
+                          "messages": [{"role": "user", "content": [
+                              {"type": "text", "text": prompt},
+                              {"type": "image_url",
+                               "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                          ]}]})
+                r.raise_for_status()
+                content = (r.json()["choices"][0]["message"].get("content") or "").strip()
+        except Exception:  # noqa: BLE001 — classification must never break detection
+            logger.exception("eufy: classify_image failed")
+            return ("NONE", "")
+        if not content:
+            return ("NONE", "")
+        return parse_classification(content)
 
     async def describe(self, sn: str) -> str:
         """Grab a fresh frame and ask the local vision model what it sees."""

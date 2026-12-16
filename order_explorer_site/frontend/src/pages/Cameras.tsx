@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import axios from 'axios';
 import {
+  addPersonPhoto,
   cameraClipUrl,
   cameraDescribe,
   cameraEventSnapshotUrl,
@@ -8,10 +10,15 @@ import {
   cameraLiveStop,
   cameraRecordClip,
   cameraSnapshotUrl,
+  deletePerson,
+  enrollFromEvent,
+  faceThumbUrl,
   fetchCameras,
+  listPeople,
   type Camera,
   type CameraEvent,
   type CamerasOverview,
+  type Person,
 } from '../chattyApi';
 import PageHeader from '../components/ui/PageHeader';
 import Card from '../components/ui/Card';
@@ -173,14 +180,103 @@ const LiveView: React.FC<{ cam: Camera; onClose: () => void; onEvent: () => void
   );
 };
 
+/** Enrolled people — reference photos Atlas matches person detections against. */
+const PeoplePanel: React.FC = () => {
+  const [people, setPeople] = useState<Person[] | null>(null);
+  const [available, setAvailable] = useState(true);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const { showToast } = useToast();
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(() => {
+    listPeople().then((d) => { setPeople(d.people); setAvailable(d.available); }).catch(() => setPeople([]));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const add = async () => {
+    const who = name.trim();
+    const file = fileRef.current?.files?.[0];
+    if (!who || !file) { showToast('Enter a name and choose a photo', 'red'); return; }
+    setBusy(true);
+    try {
+      await addPersonPhoto(who, file);
+      showToast(`Added a photo for ${who}`, 'green');
+      setName('');
+      if (fileRef.current) fileRef.current.value = '';
+      load();
+    } catch (e) {
+      const detail = axios.isAxiosError(e) ? (e.response?.data as { detail?: string })?.detail : undefined;
+      showToast(detail || 'Could not add that photo', 'red');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (who: string) => {
+    if (!window.confirm(`Remove ${who} and all their reference photos?`)) return;
+    try { await deletePerson(who); load(); } catch { showToast('Delete failed', 'red'); }
+  };
+
+  return (
+    <Card className="mb-6">
+      <div className="mb-3 flex items-center gap-2">
+        <h2 className="text-base">People Atlas recognizes</h2>
+        {!available && <Badge tone="gold">face recognition unavailable</Badge>}
+      </div>
+      {people && people.length > 0 ? (
+        <div className="mb-4 flex flex-wrap gap-3">
+          {people.map((p) => (
+            <div key={p.name} className="w-24 text-center">
+              <div className="aspect-square overflow-hidden rounded-lg bg-surface-dim">
+                {p.photos[0] && (
+                  <img src={faceThumbUrl(p.name, p.photos[0])} alt={p.name}
+                    className="h-full w-full object-cover" loading="lazy" />
+                )}
+              </div>
+              <div className="mt-1 truncate text-xs text-ink" title={p.name}>{p.name}</div>
+              <div className="text-[11px] text-muted">{p.count} photo{p.count === 1 ? '' : 's'}</div>
+              <button className="mt-0.5 text-[11px] text-alert-red" onClick={() => remove(p.name)}>remove</button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="mb-4 text-sm text-muted">
+          No one enrolled yet. Add a clear photo of a face and Atlas will name them in person alerts.
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <input className="w-40 px-2 py-1 text-sm" placeholder="Name" value={name}
+          onChange={(e) => setName(e.target.value)} disabled={busy || !available} />
+        <input ref={fileRef} type="file" accept="image/*" className="text-xs" disabled={busy || !available} />
+        <button className="px-3 py-1.5 text-sm" onClick={add} disabled={busy || !available}>Add person</button>
+      </div>
+      <p className="mt-2 text-xs text-muted">Faces stay on this machine — they're never sent to any outside service.</p>
+    </Card>
+  );
+};
+
 const Cameras: React.FC = () => {
   const [data, setData] = useState<CamerasOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Camera | null>(null);
+  const { showToast } = useToast();
 
   const load = useCallback(() => {
     fetchCameras().then((d) => { setData(d); setError(null); }).catch(() => setError("Couldn't load cameras."));
   }, []);
+
+  const enroll = useCallback(async (e: CameraEvent) => {
+    const who = window.prompt('Enroll this face as which person?');
+    if (!who || !who.trim()) return;
+    try {
+      await enrollFromEvent(who.trim(), e.id);
+      showToast(`Added this face to ${who.trim()}`, 'green');
+    } catch (err) {
+      const detail = axios.isAxiosError(err) ? (err.response?.data as { detail?: string })?.detail : undefined;
+      showToast(detail || 'Could not enroll that face', 'red');
+    }
+  }, [showToast]);
 
   useEffect(() => {
     load();
@@ -216,6 +312,8 @@ const Cameras: React.FC = () => {
         {data.cameras.map((c) => <CameraCard key={c.serial} cam={c} onOpen={() => setOpen(c)} />)}
       </div>
 
+      <PeoplePanel />
+
       <h2 className="mb-2 text-base">Recent activity</h2>
       {events.length === 0 ? (
         <p className="text-sm text-muted">No events yet. Motion, people and doorbell rings will show up here.</p>
@@ -233,19 +331,25 @@ const Cameras: React.FC = () => {
                   <div className="h-12 w-20 rounded bg-surface-dim" />
                 )}
                 <div className="min-w-0">
-                  <div className="text-sm text-ink">
-                    <span className="font-medium">{e.camera}</span>{' '}
+                  <div className="flex items-center gap-1.5 text-sm text-ink">
+                    <span className="font-medium">{e.camera}</span>
                     <Badge tone={e.kind.toLowerCase().includes('person') || e.kind.includes('Unknown') ? 'danger' : 'gold'}>
                       {e.kind}
                     </Badge>
+                    {e.who && <span className="text-xs font-medium text-ink">· 👤 {e.who}</span>}
                   </div>
                   <div className="text-xs text-muted">{clock(e.ts)}</div>
                 </div>
-                {e.clip && (
-                  <a className="ml-auto px-2.5 py-1 text-xs" href={cameraClipUrl(e.clip)} target="_blank" rel="noreferrer">
-                    ▶ Clip
-                  </a>
-                )}
+                <div className="ml-auto flex items-center gap-2">
+                  {e.snapshot && (e.kind.toLowerCase().includes('person') || e.kind.includes('Unknown')) && (
+                    <button className="px-2 py-1 text-xs" onClick={() => enroll(e)}>+ Add to a person</button>
+                  )}
+                  {e.clip && (
+                    <a className="px-2.5 py-1 text-xs" href={cameraClipUrl(e.clip)} target="_blank" rel="noreferrer">
+                      ▶ Clip
+                    </a>
+                  )}
+                </div>
               </li>
             ))}
           </ul>

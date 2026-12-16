@@ -62,6 +62,39 @@ DETECTION_EVENTS = {
 }
 
 
+# Vision-model classes we act on, plus how to spot them in loose text.
+_CLASS_KEYWORDS = [("PERSON", "person"), ("VEHICLE", "vehicle"),
+                   ("PACKAGE", "package")]
+
+
+def parse_classification(content: str) -> tuple[str, str]:
+    """Turn a vision-model reply into ``(label, detail)``.
+
+    Prefers a JSON object ``{"label": ..., "detail": ...}``; falls back to a
+    keyword scan of the text. Unknown / empty → ``("NONE", <stripped text>)``.
+    """
+    text = (content or "").strip()
+    if not text:
+        return ("NONE", "")
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(text[start:end + 1])
+            label = str(obj.get("label", "")).strip().upper()
+            detail = str(obj.get("detail", "")).strip()
+            if label not in {"PERSON", "VEHICLE", "PACKAGE", "NONE"}:
+                label = "NONE"
+            return (label, detail or text)
+        except (ValueError, AttributeError):
+            pass
+    low = text.lower()
+    for label, kw in _CLASS_KEYWORDS:
+        if kw in low:
+            return (label, text)
+    return ("NONE", text)
+
+
 # ── storage ──────────────────────────────────────────────────────────────────
 
 def _connect() -> sqlite3.Connection:
@@ -377,6 +410,44 @@ class EufyClient:
     async def end_live(self, sn: str) -> None:
         self._live_until.pop(sn, None)
         await self._maybe_stop(sn)
+
+    async def classify_image(self, jpeg: bytes, name: str = "") -> tuple[str, str]:
+        """Classify a JPEG frame and describe the scene.
+
+        Returns ``(label, detail)`` with label ∈ PERSON/VEHICLE/PACKAGE/NONE and
+        detail a one-sentence description for the alert. Fails soft to
+        ``("NONE", "")`` on any error or empty reply — never raises into the
+        detection pipeline.
+        """
+        if not jpeg:
+            return ("NONE", "")
+        b64 = base64.b64encode(jpeg).decode()
+        where = f" from my '{name}' security camera" if name else ""
+        prompt = (
+            f"This is a frame{where}. Decide whether it clearly shows a PERSON, "
+            "a VEHICLE, or a PACKAGE/delivery. Reply with ONLY a JSON object: "
+            '{"label": one of PERSON|VEHICLE|PACKAGE|NONE, '
+            '"detail": "<one sentence describing what is happening>"}. '
+            "Use NONE if none is clearly present (shadows, lighting, weather, animals).")
+        try:
+            async with httpx.AsyncClient(timeout=90) as c:
+                r = await c.post(
+                    f"{core_config.LOCAL_LLM_BASE_URL.rstrip('/')}/chat/completions",
+                    json={"model": core_config.LOCAL_LLM_MODEL, "max_tokens": 300,
+                          "chat_template_kwargs": {"enable_thinking": False},
+                          "messages": [{"role": "user", "content": [
+                              {"type": "text", "text": prompt},
+                              {"type": "image_url",
+                               "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                          ]}]})
+                r.raise_for_status()
+                content = (r.json()["choices"][0]["message"].get("content") or "").strip()
+        except Exception:  # noqa: BLE001 — classification must never break detection
+            logger.exception("eufy: classify_image failed")
+            return ("NONE", "")
+        if not content:
+            return ("NONE", "")
+        return parse_classification(content)
 
     async def describe(self, sn: str) -> str:
         """Grab a fresh frame and ask the local vision model what it sees."""

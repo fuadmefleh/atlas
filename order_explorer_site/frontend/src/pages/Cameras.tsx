@@ -339,20 +339,14 @@ const EnrollModal: React.FC<{ event: CameraEvent; onClose: () => void; onDone: (
   );
 };
 
-const PeoplePanel: React.FC = () => {
-  const [people, setPeople] = useState<Person[] | null>(null);
-  const [available, setAvailable] = useState(true);
+const PeoplePanel: React.FC<{ people: Person[] | null; available: boolean; onRefresh: () => void }> = ({ people, available, onRefresh }) => {
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const { showToast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(() => {
-    listPeople().then((d) => { setPeople(d.people); setAvailable(d.available); }).catch(() => setPeople([]));
-  }, []);
-  useEffect(() => { load(); }, [load]);
-
+  const load = onRefresh;
   const selected = people?.find((p) => p.name === selectedName) ?? null;
 
   const add = async () => {
@@ -436,16 +430,23 @@ const Cameras: React.FC = () => {
   const [open, setOpen] = useState<Camera | null>(null);
   const [clip, setClip] = useState<string | null>(null);
   const [enrollEvent, setEnrollEvent] = useState<CameraEvent | null>(null);
+  const [people, setPeople] = useState<Person[] | null>(null);
+  const [peopleAvailable, setPeopleAvailable] = useState(true);
 
   const load = useCallback(() => {
     fetchCameras().then((d) => { setData(d); setError(null); }).catch(() => setError("Couldn't load cameras."));
   }, []);
 
+  const loadPeople = useCallback(() => {
+    listPeople().then((d) => { setPeople(d.people); setPeopleAvailable(d.available); }).catch(() => setPeople([]));
+  }, []);
+
   useEffect(() => {
     load();
+    loadPeople();
     const t = window.setInterval(load, 30000);
     return () => window.clearInterval(t);
-  }, [load]);
+  }, [load, loadPeople]);
 
   if (!data) {
     return (
@@ -475,7 +476,7 @@ const Cameras: React.FC = () => {
         {data.cameras.map((c) => <CameraCard key={c.serial} cam={c} onOpen={() => setOpen(c)} />)}
       </div>
 
-      <PeoplePanel />
+      <PeoplePanel people={people} available={peopleAvailable} onRefresh={loadPeople} />
 
       <h2 className="mb-2 text-base">Recent activity</h2>
       {events.length === 0 ? (
@@ -526,7 +527,7 @@ const Cameras: React.FC = () => {
 
       {open && <LiveView cam={open} onClose={() => setOpen(null)} onEvent={load} onPlayClip={setClip} />}
       {clip && <ClipView url={clip} onClose={() => setClip(null)} />}
-      {enrollEvent && <EnrollModal event={enrollEvent} onClose={() => setEnrollEvent(null)} onDone={load} />}
+      {enrollEvent && <EnrollModal event={enrollEvent} onClose={() => setEnrollEvent(null)} onDone={() => { load(); loadPeople(); }} />}
     </div>
   );
 };
